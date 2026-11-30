@@ -41,6 +41,21 @@ Click the mark in the corner a few times. Each theme has a small original drawin
 
 Languages live in `assets/locales/*.json`. English is the source. The other files are machine drafts and say so in `_meta` until a native speaker reviews them. The picker defaults to the system language when that language is one we ship. A Traditional Chinese or generic French system tag stays on English rather than being remapped.
 
+## Install
+
+### Windows
+
+1. Download the latest `boom-box-*.zip` from the [Releases](https://github.com/Duceowen/boom-box/releases) page.
+2. Extract the zip to a folder (for example `C:\Boom-Box`).
+3. Double-click `boom-box.exe`. The icon is embedded in the exe, so Windows shows it automatically.
+4. Optional: right-click the exe and choose **Send to → Desktop (create shortcut)** to get a shortcut on the desktop.
+
+Settings are stored in `%APPDATA%\Boom-Box\config.json` and logs in `%LOCALAPPDATA%\Boom-Box\logs\boombox.log`.
+
+### Linux
+
+Build from source (see below). Settings are in `$XDG_CONFIG_HOME/boombox/config.json` and logs in `~/.local/state/boombox/boombox.log`.
+
 ## Run it
 
 You need Rust (stable), PipeWire, and the Pulse client library.
