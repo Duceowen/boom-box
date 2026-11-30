@@ -1,4 +1,5 @@
-# Boom-Box
+# Boom-Box<img width="1520" height="1010" alt="image" src="https://github.com/user-attachments/assets/8a3770c1-2b87-41bd-8c1b-c742aa269bfe" />
+
 
 Boom-Box (the program and binary are still named Boom-Box) is a small desktop mixer. It gives you four local channels — Game, Chat, Media, and Aux — each with its own volume and equalizer, plus a cleaned microphone other programs can select. It does not have an account, it does not phone home, and it does not load anything from the network after it is installed.
 
