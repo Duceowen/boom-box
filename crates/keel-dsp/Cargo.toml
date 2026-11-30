@@ -1,0 +1,24 @@
+# Copyright (C) 2026 Boom-Box contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "boombox-dsp"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Real-time audio filters, dynamics, and a small noise suppressor."
+
+[dependencies]
+serde = { workspace = true }
+rustfft = "6"
+log = "0.4"
+# Light voice cleaner. The model ships inside the crate. No network.
+nnnoiseless = { version = "0.5", default-features = false }
+# Stronger 48 kHz cleaner (DeepFilterNet3 weights are embedded).
+dfn3_rs = { version = "0.1", default-features = true }
+# Isolate mode. 16 kHz model aimed at background speech. Weights are embedded.
+hush-vani = { version = "0.1", default-features = false }
+signalsmith-stretch = "0.1.3"
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dynamic", "std", "ndarray"] }
+realfft = "3.5"

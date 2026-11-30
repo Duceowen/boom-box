@@ -1,0 +1,54 @@
+{
+  "name_key": "theme.austria",
+  "colors": {
+    "bg": "#181416",
+    "bg_elevated": "#271f23",
+    "panel": "#2e2326",
+    "text": "#f8f2f2",
+    "text_muted": "#c2b0b2",
+    "hairline": "#54434a",
+    "accent": "#e07a86",
+    "accent_ink": "#2a1216",
+    "game": "#f0d0a8",
+    "chat": "#7eb8c2",
+    "media": "#e7c2c8",
+    "aux": "#e07a86",
+    "mic": "#f8f2f2",
+    "danger": "#e05a62",
+    "warning": "#f0d0a8",
+    "ok": "#7eb8c2",
+    "yellow": "#f0d0a8",
+    "teal": "#7eb8c2"
+  },
+  "egg": {
+    "clicks": 5,
+    "caption_key": "egg.austria",
+    "motion": "pulse",
+    "shapes": [
+      {
+        "form": "round",
+        "x": 0.5,
+        "y": 0.56,
+        "w": 0.18,
+        "h": 0.08,
+        "token": "media"
+      },
+      {
+        "form": "round",
+        "x": 0.5,
+        "y": 0.48,
+        "w": 0.14,
+        "h": 0.06,
+        "token": "accent"
+      },
+      {
+        "form": "circle",
+        "x": 0.5,
+        "y": 0.4,
+        "w": 0.04,
+        "h": 0.04,
+        "token": "yellow"
+      }
+    ]
+  }
+}

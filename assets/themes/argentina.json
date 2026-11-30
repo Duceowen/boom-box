@@ -1,0 +1,54 @@
+{
+  "name_key": "theme.argentina",
+  "colors": {
+    "bg": "#14181c",
+    "bg_elevated": "#1d2732",
+    "panel": "#212e3a",
+    "text": "#f4f7fb",
+    "text_muted": "#a9b8c6",
+    "hairline": "#435a6e",
+    "accent": "#8ec6e6",
+    "accent_ink": "#102028",
+    "game": "#f6d56b",
+    "chat": "#b7d7ee",
+    "media": "#f0e2b8",
+    "aux": "#8ec6e6",
+    "mic": "#f4f7fb",
+    "danger": "#e07a86",
+    "warning": "#f6d56b",
+    "ok": "#9dcaa8",
+    "yellow": "#f6d56b",
+    "teal": "#8ec6e6"
+  },
+  "egg": {
+    "clicks": 5,
+    "caption_key": "egg.argentina",
+    "motion": "sway",
+    "shapes": [
+      {
+        "form": "round",
+        "x": 0.5,
+        "y": 0.58,
+        "w": 0.16,
+        "h": 0.1,
+        "token": "media"
+      },
+      {
+        "form": "leaf",
+        "x": 0.34,
+        "y": 0.4,
+        "w": 0.1,
+        "h": 0.04,
+        "token": "accent"
+      },
+      {
+        "form": "leaf",
+        "x": 0.66,
+        "y": 0.38,
+        "w": 0.1,
+        "h": 0.04,
+        "token": "teal"
+      }
+    ]
+  }
+}

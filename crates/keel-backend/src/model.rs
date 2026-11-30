@@ -1,0 +1,111 @@
+// Copyright (C) 2026 Boom-Box contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use boombox_engine::LiveApp;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioDevice {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub apps: Vec<LiveApp>,
+    pub outputs: Vec<AudioDevice>,
+    pub inputs: Vec<AudioDevice>,
+    pub channel_peaks: [f32; 4],
+    pub mic_peak: f32,
+    /// Microphone level before the voice model, for the input meter.
+    pub mic_in_peak: f32,
+    pub headphone_peak: f32,
+    pub status: String,
+    pub target_status: String,
+    pub warning: Option<String>,
+    /// Devices Windows was using before Boom-Box changed the defaults. Empty until
+    /// that happens.
+    pub saved_console: String,
+    pub saved_multimedia: String,
+    pub saved_comms_playback: String,
+    pub saved_comms_capture: String,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            apps: Vec::new(),
+            outputs: Vec::new(),
+            inputs: Vec::new(),
+            channel_peaks: [0.0; 4],
+            mic_peak: 0.0,
+            mic_in_peak: 0.0,
+            headphone_peak: 0.0,
+            status: String::new(),
+            target_status: String::new(),
+            warning: None,
+            saved_console: String::new(),
+            saved_multimedia: String::new(),
+            saved_comms_playback: String::new(),
+            saved_comms_capture: String::new(),
+        }
+    }
+}
+
+/// Windows-only choices the window pushes to the audio thread.
+#[derive(Clone, Debug)]
+pub struct HostOptions {
+    pub silence_apps: bool,
+    pub park_device: String,
+    pub mic_cable: String,
+    pub make_default: bool,
+    /// Play the cleaned microphone into the headphones. Off, because that is an echo.
+    pub monitor_mic: bool,
+    pub sidetone_volume: f32,
+    /// Device the sidetone plays into. Empty, or the same as the playback device,
+    /// mixes the sidetone into the headphones instead.
+    pub sidetone_output: String,
+    pub force_ignore_echo: bool,
+    /// Playback device Boom-Box is using. Empty means the current Windows default.
+    pub playback_id: String,
+    /// Communications playback. Empty means the same device as playback.
+    pub comms_playback_id: String,
+    /// Communications microphone. Empty leaves that default alone.
+    pub comms_capture_id: String,
+    pub saved_console: String,
+    pub saved_multimedia: String,
+    pub saved_comms_playback: String,
+    pub saved_comms_capture: String,
+    /// Per-channel playback device. Empty means the headphones.
+    pub channel_outputs: [String; 4],
+}
+
+impl Default for HostOptions {
+    fn default() -> Self {
+        Self {
+            silence_apps: false,
+            park_device: String::new(),
+            mic_cable: String::new(),
+            make_default: false,
+            monitor_mic: false,
+            sidetone_volume: 0.0,
+            sidetone_output: String::new(),
+            force_ignore_echo: false,
+            playback_id: String::new(),
+            comms_playback_id: String::new(),
+            comms_capture_id: String::new(),
+            saved_console: String::new(),
+            saved_multimedia: String::new(),
+            saved_comms_playback: String::new(),
+            saved_comms_capture: String::new(),
+            channel_outputs: std::array::from_fn(|_| String::new()),
+        }
+    }
+}
+
+pub fn load_f32(bits: u32) -> f32 {
+    f32::from_bits(bits)
+}
+
+pub fn store_f32(value: f32) -> u32 {
+    value.to_bits()
+}

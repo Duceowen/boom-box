@@ -1,0 +1,46 @@
+{
+  "name_key": "theme.germany",
+  "colors": {
+    "bg": "#161616",
+    "bg_elevated": "#232321",
+    "panel": "#282a26",
+    "text": "#f3f1ea",
+    "text_muted": "#b4b0a4",
+    "hairline": "#4e524a",
+    "accent": "#e2b657",
+    "accent_ink": "#241c0c",
+    "game": "#e2b657",
+    "chat": "#8eae92",
+    "media": "#d8c7a2",
+    "aux": "#6e8f71",
+    "mic": "#f3f1ea",
+    "danger": "#d4655d",
+    "warning": "#e2b657",
+    "ok": "#6e8f71",
+    "yellow": "#e2b657",
+    "teal": "#8eae92"
+  },
+  "egg": {
+    "clicks": 5,
+    "caption_key": "egg.germany",
+    "motion": "sway",
+    "shapes": [
+      {
+        "form": "round",
+        "x": 0.5,
+        "y": 0.52,
+        "w": 0.2,
+        "h": 0.08,
+        "token": "accent"
+      },
+      {
+        "form": "round",
+        "x": 0.5,
+        "y": 0.44,
+        "w": 0.1,
+        "h": 0.06,
+        "token": "media"
+      }
+    ]
+  }
+}

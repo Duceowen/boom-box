@@ -1,0 +1,54 @@
+{
+  "name_key": "theme.scotland",
+  "colors": {
+    "bg": "#12161c",
+    "bg_elevated": "#1d2533",
+    "panel": "#212c3e",
+    "text": "#eef2f6",
+    "text_muted": "#a9b4c4",
+    "hairline": "#414e63",
+    "accent": "#c9b6e6",
+    "accent_ink": "#1c1428",
+    "game": "#d7c4f2",
+    "chat": "#8fb4d6",
+    "media": "#b7c7a8",
+    "aux": "#c9b6e6",
+    "mic": "#eef2f6",
+    "danger": "#e07a86",
+    "warning": "#e2c27a",
+    "ok": "#9dcaa8",
+    "yellow": "#e2c27a",
+    "teal": "#8fb4d6"
+  },
+  "egg": {
+    "clicks": 5,
+    "caption_key": "egg.scotland",
+    "motion": "hop",
+    "shapes": [
+      {
+        "form": "circle",
+        "x": 0.46,
+        "y": 0.46,
+        "w": 0.1,
+        "h": 0.08,
+        "token": "accent"
+      },
+      {
+        "form": "leaf",
+        "x": 0.62,
+        "y": 0.4,
+        "w": 0.14,
+        "h": 0.05,
+        "token": "media"
+      },
+      {
+        "form": "circle",
+        "x": 0.38,
+        "y": 0.62,
+        "w": 0.04,
+        "h": 0.04,
+        "token": "teal"
+      }
+    ]
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "name_key": "theme.switzerland",
+  "colors": {
+    "bg": "#181416",
+    "bg_elevated": "#251f21",
+    "panel": "#2c2325",
+    "text": "#f7f4ef",
+    "text_muted": "#c2b6b0",
+    "hairline": "#54474a",
+    "accent": "#e06a6a",
+    "accent_ink": "#2a1212",
+    "game": "#f0d8b0",
+    "chat": "#7ea0b8",
+    "media": "#e7c8b8",
+    "aux": "#e06a6a",
+    "mic": "#f7f4ef",
+    "danger": "#e05a5a",
+    "warning": "#f0d8b0",
+    "ok": "#8fb89a",
+    "yellow": "#f0d8b0",
+    "teal": "#7ea0b8"
+  },
+  "egg": {
+    "clicks": 5,
+    "caption_key": "egg.switzerland",
+    "motion": "pulse",
+    "shapes": [
+      {
+        "form": "round",
+        "x": 0.5,
+        "y": 0.5,
+        "w": 0.12,
+        "h": 0.08,
+        "token": "media"
+      },
+      {
+        "form": "round",
+        "x": 0.5,
+        "y": 0.5,
+        "w": 0.06,
+        "h": 0.04,
+        "token": "yellow"
+      }
+    ]
+  }
+}

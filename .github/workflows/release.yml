@@ -1,0 +1,29 @@
+name: release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  windows-portable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Release build
+        # Static CRT so the zip runs on a stock Windows 11 PC with no
+        # Visual C++ redistributable and no Rust.
+        run: cargo build --release -p boombox-app
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+      - name: Package
+        shell: bash
+        run: python packaging/windows/assemble.py target/release/boombox.exe dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boombox-windows-x86_64
+          path: dist/*.zip
+          if-no-files-found: error

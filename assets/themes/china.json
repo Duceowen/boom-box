@@ -1,0 +1,62 @@
+{
+  "name_key": "theme.china",
+  "colors": {
+    "bg": "#1a1414",
+    "bg_elevated": "#271d1d",
+    "panel": "#2e2121",
+    "text": "#f8f1e6",
+    "text_muted": "#c8b8a4",
+    "hairline": "#54433e",
+    "accent": "#e8c872",
+    "accent_ink": "#241c0c",
+    "game": "#e8c872",
+    "chat": "#8fbf9f",
+    "media": "#e7b8a0",
+    "aux": "#d86a5a",
+    "mic": "#f8f1e6",
+    "danger": "#e05a48",
+    "warning": "#e8c872",
+    "ok": "#8fbf9f",
+    "yellow": "#e8c872",
+    "teal": "#8fbf9f"
+  },
+  "egg": {
+    "clicks": 5,
+    "caption_key": "egg.china",
+    "motion": "float",
+    "shapes": [
+      {
+        "form": "round",
+        "x": 0.5,
+        "y": 0.62,
+        "w": 0.16,
+        "h": 0.08,
+        "token": "media"
+      },
+      {
+        "form": "round",
+        "x": 0.5,
+        "y": 0.56,
+        "w": 0.1,
+        "h": 0.05,
+        "token": "text"
+      },
+      {
+        "form": "circle",
+        "x": 0.46,
+        "y": 0.36,
+        "w": 0.03,
+        "h": 0.03,
+        "token": "accent"
+      },
+      {
+        "form": "circle",
+        "x": 0.54,
+        "y": 0.3,
+        "w": 0.025,
+        "h": 0.025,
+        "token": "yellow"
+      }
+    ]
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "name_key": "theme.ireland",
+  "colors": {
+    "bg": "#141a16",
+    "bg_elevated": "#1f2921",
+    "panel": "#243026",
+    "text": "#f3f6ef",
+    "text_muted": "#aeb8a8",
+    "hairline": "#455446",
+    "accent": "#6fcf97",
+    "accent_ink": "#102016",
+    "game": "#e6c36a",
+    "chat": "#8fd0b0",
+    "media": "#d6e2a8",
+    "aux": "#6fcf97",
+    "mic": "#f3f6ef",
+    "danger": "#e07a72",
+    "warning": "#e6c36a",
+    "ok": "#6fcf97",
+    "yellow": "#e6c36a",
+    "teal": "#8fd0b0"
+  },
+  "egg": {
+    "clicks": 5,
+    "caption_key": "egg.ireland",
+    "motion": "hop",
+    "shapes": [
+      {
+        "form": "circle",
+        "x": 0.48,
+        "y": 0.5,
+        "w": 0.07,
+        "h": 0.07,
+        "token": "yellow"
+      },
+      {
+        "form": "leaf",
+        "x": 0.34,
+        "y": 0.46,
+        "w": 0.12,
+        "h": 0.04,
+        "token": "accent"
+      },
+      {
+        "form": "leaf",
+        "x": 0.62,
+        "y": 0.42,
+        "w": 0.1,
+        "h": 0.035,
+        "token": "teal"
+      }
+    ]
+  }
+}

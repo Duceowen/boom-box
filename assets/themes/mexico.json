@@ -1,0 +1,62 @@
+{
+  "name_key": "theme.mexico",
+  "colors": {
+    "bg": "#151816",
+    "bg_elevated": "#212723",
+    "panel": "#262e28",
+    "text": "#f4f6f0",
+    "text_muted": "#b0baae",
+    "hairline": "#47544a",
+    "accent": "#6dbf7a",
+    "accent_ink": "#102014",
+    "game": "#f0d18a",
+    "chat": "#e7a0c4",
+    "media": "#e39b7a",
+    "aux": "#6dbf7a",
+    "mic": "#f4f6f0",
+    "danger": "#e06a62",
+    "warning": "#f0d18a",
+    "ok": "#6dbf7a",
+    "yellow": "#f0d18a",
+    "teal": "#7ec8b8"
+  },
+  "egg": {
+    "clicks": 5,
+    "caption_key": "egg.mexico",
+    "motion": "sway",
+    "shapes": [
+      {
+        "form": "round",
+        "x": 0.36,
+        "y": 0.48,
+        "w": 0.16,
+        "h": 0.1,
+        "token": "accent"
+      },
+      {
+        "form": "circle",
+        "x": 0.3,
+        "y": 0.44,
+        "w": 0.04,
+        "h": 0.04,
+        "token": "chat"
+      },
+      {
+        "form": "circle",
+        "x": 0.58,
+        "y": 0.58,
+        "w": 0.05,
+        "h": 0.05,
+        "token": "media"
+      },
+      {
+        "form": "leaf",
+        "x": 0.66,
+        "y": 0.4,
+        "w": 0.12,
+        "h": 0.04,
+        "token": "teal"
+      }
+    ]
+  }
+}

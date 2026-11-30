@@ -1,0 +1,31 @@
+# Copyright (C) 2026 Boom-Box contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/boombox-dsp",
+    "crates/boombox-config",
+    "crates/boombox-engine",
+    "crates/boombox-backend",
+    "crates/boombox-app",
+]
+
+[workspace.package]
+version = "0.1.8"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+boombox-dsp = { path = "crates/boombox-dsp" }
+boombox-config = { path = "crates/boombox-config" }
+boombox-engine = { path = "crates/boombox-engine" }
+boombox-backend = { path = "crates/boombox-backend" }

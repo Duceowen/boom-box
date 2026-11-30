@@ -1,0 +1,54 @@
+{
+  "name_key": "theme.finland",
+  "colors": {
+    "bg": "#15181b",
+    "bg_elevated": "#1f282e",
+    "panel": "#252f37",
+    "text": "#f3f7f8",
+    "text_muted": "#a9b8bc",
+    "hairline": "#45565d",
+    "accent": "#a9d4e8",
+    "accent_ink": "#102026",
+    "game": "#e8a05a",
+    "chat": "#c5e4f0",
+    "media": "#7dab8e",
+    "aux": "#a9d4e8",
+    "mic": "#f3f7f8",
+    "danger": "#e07a8a",
+    "warning": "#e8a05a",
+    "ok": "#7dab8e",
+    "yellow": "#e8a05a",
+    "teal": "#a9d4e8"
+  },
+  "egg": {
+    "clicks": 5,
+    "caption_key": "egg.finland",
+    "motion": "pulse",
+    "shapes": [
+      {
+        "form": "circle",
+        "x": 0.42,
+        "y": 0.5,
+        "w": 0.07,
+        "h": 0.07,
+        "token": "yellow"
+      },
+      {
+        "form": "circle",
+        "x": 0.56,
+        "y": 0.46,
+        "w": 0.055,
+        "h": 0.055,
+        "token": "game"
+      },
+      {
+        "form": "circle",
+        "x": 0.5,
+        "y": 0.6,
+        "w": 0.05,
+        "h": 0.05,
+        "token": "accent"
+      }
+    ]
+  }
+}

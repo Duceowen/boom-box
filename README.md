@@ -1,0 +1,118 @@
+# Boom-Box
+
+Boom-Box (the program and binary are still named Boom-Box) is a small desktop mixer. It gives you four local channels — Game, Chat, Media, and Aux — each with its own volume and equalizer, plus a cleaned microphone other programs can select. It does not have an account, it does not phone home, and it does not load anything from the network after it is installed.
+
+The program is licensed under the GNU General Public License, version 3 or any later version. See [LICENSE](LICENSE) and [THIRD_PARTY.md](THIRD_PARTY.md).
+
+## What works today
+
+On Linux, with PipeWire and its Pulse compatibility service:
+
+- Virtual outputs for Game, Chat, Media, and Aux, plus a microphone and a capture mix.
+- A list of programs that are playing audio, and a way to pin each one to a channel. The pin is remembered and applied again the next time that program shows up.
+- Per-channel volume, mute, and a 10-band parametric equalizer with presets.
+- A balance slider between Game and Chat. At the middle both are full. Toward Game, Chat gets quieter, and the other way around. Media and Aux stay put. By default the balance does not affect the capture mix.
+- Output and microphone pickers.
+- A microphone chain: a local voice cleaner, a noise gate, a compressor, and an equalizer. The cleaned signal is exposed as **Boom-Box Microphone**. The mixed channels are also exposed as **Boom-Box Stream Mix**, and each channel has a feed a capture tool can record on its own.
+- Opens from a login entry, if you turn that on. Settings live in one JSON file.
+
+On Windows the same window builds and the same settings file works. Boom-Box captures each managed program, runs the mixer, and plays the result to the headphones you select. It does not create new devices. A second, untreated copy of a program can still be heard unless you mute it in the window or move it onto a virtual cable you installed yourself. A microphone other programs can select needs that same kind of cable. Details, including what was not run on a Windows machine here, are in [docs/WINDOWS-AUDIO.md](docs/WINDOWS-AUDIO.md).
+
+## Voice cleaning
+
+Three offline choices, all with the weights inside the program:
+
+| Mode | Model | What it is good at | Delay | Cost |
+| --- | --- | --- | --- | --- |
+| Light | RNNoise (`nnnoiseless`) | Fans, hiss, keyboard noise | about 20 ms | well under real time; a small slice of one core |
+| Strong | DeepFilterNet3 (`dfn3_rs`) | Televisions, clatter, messy rooms | about 40 ms | higher, still meant to run on CPU |
+| Isolate | Hush (`hush-vani`) | Those, and quieter voices behind you | about 20 ms | the model runs at 16 kHz and is resampled |
+
+Isolate does not try to guess who a person is. A voice as loud as yours, in the same microphone, still comes through. Strength is a wet/dry control (or, for the heavier models, how deep the cut is allowed to go).
+
+A debug build of Light mode processes one second of audio in under a second. Release builds are faster. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the chain and the numbers we remeasure.
+
+## Themes and languages
+
+Colors live in `assets/themes/*.json`. The window has a theme picker. The default is a charcoal base with a bright green action color and pastel channel colors. The other palettes are named for places and are only colors — see [docs/CONTENT_GUIDELINES.md](docs/CONTENT_GUIDELINES.md).
+
+Click the mark in the corner a few times. Each theme has a small original drawing (a bird, a fruit, a cup of tea). The drawing is data in the theme file.
+
+Languages live in `assets/locales/*.json`. English is the source. The other files are machine drafts and say so in `_meta` until a native speaker reviews them. The picker defaults to the system language when that language is one we ship. A Traditional Chinese or generic French system tag stays on English rather than being remapped.
+
+## Run it
+
+You need Rust (stable), PipeWire, and the Pulse client library.
+
+```bash
+sudo apt install pkg-config libpulse-dev pipewire pipewire-pulse \
+  libxkbcommon-dev libx11-dev libxcb1-dev libegl1-mesa-dev libgl1-mesa-dev
+cargo run -p boombox-app
+```
+
+`make test` runs the tests. `make run` starts the window.
+
+On Linux, settings are `$XDG_CONFIG_HOME/boombox/config.json` (or `~/.config/boombox/config.json`) and the log is `~/.local/state/boombox/boombox.log`. On Windows, settings are `%APPDATA%\Boom-Box\config.json` and the log is `%LOCALAPPDATA%\Boom-Box\logs\boombox.log`. If `XDG_CONFIG_HOME` is set, that path wins on Windows too.
+
+![The mixer, with a program pinned to Game](docs/images/mixer.png)
+
+![Who cleans the microphone](docs/images/mic-choice.png)
+
+![Steps when Boom-Box cleans the microphone](docs/images/mic-steps.png)
+
+![The equalizer](docs/images/eq.png)
+
+## Why this stack
+
+The owner mostly writes Python. The audio path is Rust anyway, for a boring reason: a mixer that runs all day cannot pause for a garbage collector, and it should be one small process rather than a bundled browser.
+
+- **Rust** for the mixer, the filters, and the voice models. The hot path does not allocate once it is running.
+- **egui** for the window. It draws its own controls, so we do not ship a browser engine. The same code builds on Linux and Windows.
+- **PipeWire through its Pulse compatibility API** for virtual devices and per-app routing. That is the supported way to do those two jobs. A native PipeWire filter node can replace the stream layer later; the mixer stays.
+
+## Tests
+
+```bash
+cargo test --workspace
+```
+
+The equalizer tests check cookbook biquad magnitudes, including a real sine through the filter, and that the filters stay stable. Settings tests round-trip the JSON file, including a broken file (which must error instead of being overwritten) and a partial file. Routing tests check pins without a sound server. Voice tests check that the light cleaner lowers noise, keeps a harmonic, and runs faster than real time, and that the heavier models return finite audio.
+
+Continuous integration runs that suite on Linux and Windows.
+
+## Packaging
+
+Not a store. A normal release archive is enough.
+
+- Linux: `packaging/linux/tarball.sh` builds a release binary and packs it with the desktop file and this readme. Flatpak or AppImage can come later; the tarball is the first artifact.
+- Windows: a portable zip of `boombox.exe` plus `packaging/windows/TESTING.md`, the license, and the third-party notice. The C runtime is linked into the exe, so a stock Windows 11 PC does not need Rust or extra DLLs. `packaging/windows/assemble.py` builds the zip from a release `boombox.exe`. `.github/workflows/release.yml` does that on a Windows runner when the workflow is dispatched or a `v*` tag is pushed.
+
+## License
+
+GPL-3.0-or-later, not GPL-3.0-only.
+
+The Free Software Foundation's advice for a new program is to offer version 3 or any later version. "Or later" does not relax today's terms: anyone who takes the code still has to follow GPL-3 until they choose a later version that the grant already allows. It avoids a relicensing campaign if a future GPL revision is the one a combined work needs.
+
+GPL-3.0-only would also be legal here. It was not the better fit, because several dependencies are Apache-2.0 (the Hush weights, and a large part of the Rust stack). Apache-2.0 combines with GPL-3 and does not combine with GPL-2-only. Offering "or later" matches that floor and leaves room for a later GPL. It does not let anyone drop the copyleft under the terms that apply today.
+
+`Cargo.toml` sets `license = "GPL-3.0-or-later"` and `publish = false`, so crates.io will not take the crates by accident. Third-party licenses are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+## Open decisions
+
+1. **Name.** The public name is Boom-Box. The binary, config folder, and Linux device names still say Boom-Box so existing installs keep working.
+2. **Windows endpoints.** The user-mode mixer is the path we ship. A driver that creates devices other programs can select is not part of this release. The note in [docs/WINDOWS-AUDIO.md](docs/WINDOWS-AUDIO.md) is the record of why, and of what a later signed driver would still have to go through.
+
+## Layout
+
+```
+crates/boombox-dsp       filters, dynamics, voice cleaners
+crates/boombox-config    the JSON settings file
+crates/boombox-engine    mixer and routing rules, no sound card
+crates/boombox-backend   Linux PipeWire backend, Windows user-mode mixer
+crates/boombox-app       the window, themes, and translations
+assets/themes         color themes and corner drawings
+assets/locales        UI strings
+docs                  architecture, Windows notes, content rules
+```
+
+More of the design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

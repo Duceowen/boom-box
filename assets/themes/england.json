@@ -1,0 +1,54 @@
+{
+  "name_key": "theme.england",
+  "colors": {
+    "bg": "#16181c",
+    "bg_elevated": "#23272d",
+    "panel": "#262c33",
+    "text": "#f6f1e8",
+    "text_muted": "#b3a89c",
+    "hairline": "#474e59",
+    "accent": "#e07a72",
+    "accent_ink": "#2a1210",
+    "game": "#f0c9a0",
+    "chat": "#8fb4d4",
+    "media": "#d7c4a8",
+    "aux": "#e07a72",
+    "mic": "#f6f1e8",
+    "danger": "#e05a52",
+    "warning": "#e0b15a",
+    "ok": "#8fbf9a",
+    "yellow": "#f0c9a0",
+    "teal": "#8fb4d4"
+  },
+  "egg": {
+    "clicks": 5,
+    "caption_key": "egg.england",
+    "motion": "hop",
+    "shapes": [
+      {
+        "form": "circle",
+        "x": 0.42,
+        "y": 0.48,
+        "w": 0.09,
+        "h": 0.09,
+        "token": "accent"
+      },
+      {
+        "form": "circle",
+        "x": 0.4,
+        "y": 0.46,
+        "w": 0.03,
+        "h": 0.03,
+        "token": "text"
+      },
+      {
+        "form": "leaf",
+        "x": 0.58,
+        "y": 0.62,
+        "w": 0.16,
+        "h": 0.05,
+        "token": "teal"
+      }
+    ]
+  }
+}

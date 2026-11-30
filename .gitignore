@@ -1,0 +1,10 @@
+/target
+dist/
+**/*.rs.bk
+.DS_Store
+*.log
+.idea/
+.vscode/
+CHECKPOINT.md
+**/__pycache__/
+*.pyc
