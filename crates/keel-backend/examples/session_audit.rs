@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Boom-Box contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#![cfg(windows)]
+
 //! Read-only Windows audio-session audit.
 
 use std::path::Path;
