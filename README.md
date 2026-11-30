@@ -1,6 +1,6 @@
 # Boom-Box
 
-Boom-Box routes chat, game, media, and other programs onto their own local channels, then mixes what you hear. Each channel has its own volume and equalizer, and the microphone can be cleaned before another program uses it. It does not have an account, it does not phone home, and it does not load anything from the network after it is installed.
+Boom-Box (the program and binary are still named Boom-Box) is a small desktop mixer. It gives you four local channels — Game, Chat, Media, and Aux — each with its own volume and equalizer, plus a cleaned microphone other programs can select. It does not have an account, it does not phone home, and it does not load anything from the network after it is installed.
 
 The program is licensed under the GNU General Public License, version 3 or any later version. See [LICENSE](LICENSE) and [THIRD_PARTY.md](THIRD_PARTY.md).
 
@@ -99,7 +99,7 @@ GPL-3.0-only would also be legal here. It was not the better fit, because severa
 
 ## Open decisions
 
-1. **Name.** Kept. The program, the binary, and the Linux device names say Boom-Box.
+1. **Name.** The public name is Boom-Box. The binary, config folder, and Linux device names still say Boom-Box so existing installs keep working.
 2. **Windows endpoints.** The user-mode mixer is the path we ship. A driver that creates devices other programs can select is not part of this release. The note in [docs/WINDOWS-AUDIO.md](docs/WINDOWS-AUDIO.md) is the record of why, and of what a later signed driver would still have to go through.
 
 ## Layout
