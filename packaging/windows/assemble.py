@@ -32,10 +32,10 @@ def main() -> int:
         return 1
     out_dir = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else ROOT / "dist"
     out_dir.mkdir(parents=True, exist_ok=True)
-    name = f"boombox-{version()}-windows-x86_64.zip"
+    name = f"boom-box-{version()}-windows-x86_64.zip"
     dest = out_dir / name
     files = [
-        (exe, "boombox.exe"),
+        (exe, "boom-box.exe"),
         (ROOT / "assets" / "boombox.ico", "boombox.ico"),
         (ROOT / "assets" / "boombox.png", "boombox.png"),
         (ROOT / "packaging" / "windows" / "TESTING.md", "TESTING.md"),

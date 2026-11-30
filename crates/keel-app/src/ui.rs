@@ -427,6 +427,9 @@ impl Boom-BoxApp {
             if ch_index.is_none() {
                 ui.add_space(12.0);
                 self.mic_panel(ui, colors);
+            } else {
+                ui.add_space(12.0);
+                self.channel_panel(ui, colors, ch_index.unwrap());
             }
             ui.add_space(12.0);
             Frame::new().fill(colors.panel).stroke(Stroke::new(1.0_f32, colors.hairline)).corner_radius(CornerRadius::same(10)).inner_margin(16.0).show(ui, |ui| {
@@ -852,6 +855,35 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
             ui.horizontal(|ui| { ui.label(self.t("mic.input_gain")).on_hover_text(self.t("mic.input_gain.hint")); let mut boost = self.config.mic.input_gain_db; if ui.add(Slider::new(&mut boost, 0.0..=30.0).suffix(" dB")).on_hover_text(self.t("mic.input_gain.hint")).changed() { self.config.mic.input_gain_db = boost; self.push(); } });
             let mut gate = self.config.mic.gate.enabled; if ui.checkbox(&mut gate, self.t("mic.gate")).changed() { self.config.mic.gate.enabled = gate; self.push(); }
             let mut comp = self.config.mic.compressor.enabled; if ui.checkbox(&mut comp, self.t("mic.compressor")).changed() { self.config.mic.compressor.enabled = comp; self.push(); }
+        });
+    }
+
+    fn channel_panel(&mut self, ui: &mut Ui, colors: &Colors, index: usize) {
+        let accent = colors.channel(index);
+        let name = match index { 0 => "GAME", 1 => "CHAT", 2 => "MEDIA", _ => "AUX" };
+        Frame::new().fill(colors.bg_elevated).corner_radius(CornerRadius::same(12)).inner_margin(10.0).show(ui, |ui| {
+            ui.horizontal(|ui| { ui.label(RichText::new(name).strong().color(accent)); meter(ui, self.levels[index], accent, colors); if ui.button(self.t("eq")).clicked() { self.eq = Some(EqEdit { channel: Some(index) }); self.band = 0; } });
+            ui.horizontal(|ui| { ui.label(self.t("output.channel")); self.channel_output(ui, index); });
+            let mut vol = self.config.channels[index].volume;
+            let max = if self.config.allow_volume_over_100 { 1.5 } else { 1.0 };
+            if ui.add(Slider::new(&mut vol, 0.0..=max).text("Volume")).changed() { self.config.channels[index].volume = vol; self.push(); }
+            let mut muted = self.config.channels[index].muted;
+            if ui.checkbox(&mut muted, "Muted").changed() { self.config.channels[index].muted = muted; self.push(); }
+            if index == 0 {
+                let mut auto = self.config.channels[0].auto_level;
+                if ui.checkbox(&mut auto, self.t("game.auto_level")).on_hover_text(self.t("game.auto_level.hint")).changed() {
+                    self.config.channels[0].auto_level = auto;
+                    self.push();
+                }
+            }
+            if index >= 2 {
+                let mut background = self.config.channels[index].background_mode;
+                if ui.checkbox(&mut background, self.t("channel.background")).on_hover_text(self.t("channel.background.hint")).changed() {
+                    self.config.channels[index].background_mode = background;
+                    if background { self.config.channels[index].volume = 0.7; }
+                    self.push();
+                }
+            }
         });
     }
 

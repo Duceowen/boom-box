@@ -10,7 +10,7 @@ license.workspace = true
 description = "Boom-Box desktop app."
 
 [[bin]]
-name = "boombox"
+name = "boom-box"
 path = "src/main.rs"
 
 [dependencies]
