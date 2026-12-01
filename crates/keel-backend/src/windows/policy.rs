@@ -182,7 +182,7 @@ pub fn set_session_mute(pid: u32, mute: bool) -> Result<usize, String> {
                     Ok(volume) => volume,
                     Err(_) => continue,
                 };
-                let _ = volume.SetMasterVolume(1.0, std::ptr::null());
+                // Never change the app's volume. SSSS only owns mute state.
                 if let Err(err) = volume.SetMute(mute, std::ptr::null()) {
                     errors.push(format!("{device_id}: {err}"));
                     continue;

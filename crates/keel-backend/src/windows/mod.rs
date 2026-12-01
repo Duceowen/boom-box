@@ -333,7 +333,6 @@ impl Drop for Session {
             .unwrap_or_default();
         for pid in pending {
             let _ = policy::set_session_mute(pid, false);
-            let _ = policy::set_process_render_device(pid, None);
         }
         clear_restore_state();
         log::info!("audio engine stopped");
@@ -420,12 +419,13 @@ fn restore_stale_state() {
         .filter_map(|line| line.trim().parse::<u32>().ok())
         .collect();
     for pid in &pids {
+        // Only undo our own mute. Changing a process's output device here is
+        // legacy silent-sink behavior and can disturb unrelated apps.
         match policy::set_session_mute(*pid, false) {
             Ok(_) => log::info!("restored stale mute for pid {pid}"),
             Err(err) if err.contains("0x80070057") => {}
             Err(err) => log::warn!("could not restore stale mute for pid {pid}: {err}"),
         }
-        let _ = policy::set_process_render_device(*pid, None);
     }
     let _ = std::fs::remove_file(&path);
     if let Ok(mut list) = RESTORE_PIDS.lock() {
