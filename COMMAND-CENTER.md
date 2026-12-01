@@ -39,6 +39,19 @@ Buttons at the top:
 - Elite Dangerous process/system/ship from the journal
 - SSSS sidetone and AEC status from its log
 
+## Temperature data
+
+The dashboard reads HWiNFO shared memory when available.
+
+To enable it:
+
+1. Open HWiNFO64.
+2. Open Options.
+3. Enable **Shared Memory Support**.
+4. Leave HWiNFO running in Sensors-only mode.
+
+If HWiNFO shared memory is off, the dashboard still shows CPU/GPU/RAM/disk/network, and the Hardware panel shows `HWINFO // NOT RUNNING`.
+
 ## Notes
 
 The first version collects data with Windows counters and WMI once per second. It does not install a driver or inject into games.

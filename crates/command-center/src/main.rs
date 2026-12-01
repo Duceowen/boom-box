@@ -6,10 +6,20 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
 
-use eframe::egui::{self, Color32, Pos2, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use serde::Deserialize;
 
 const HISTORY: usize = 180;
+
+const GREEN: Color32 = Color32::from_rgb(57, 255, 20);
+const CYAN: Color32 = Color32::from_rgb(0, 229, 255);
+const PURPLE: Color32 = Color32::from_rgb(123, 92, 255);
+const AMBER: Color32 = Color32::from_rgb(255, 176, 0);
+const RED: Color32 = Color32::from_rgb(255, 51, 85);
+const MUTED: Color32 = Color32::from_rgb(120, 140, 150);
+const BG: Color32 = Color32::from_rgb(4, 8, 10);
+const PANEL: Color32 = Color32::from_rgb(8, 16, 20);
+const GRID: Color32 = Color32::from_rgb(22, 44, 48);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Profile {
@@ -47,6 +57,12 @@ struct Metrics {
     gpu_util: f32,
     gpu_name: String,
     gpu_vram_gb: f32,
+    gpu_temp: f32,
+    gpu_hotspot: f32,
+    gpu_power: f32,
+    gpu_clock: f32,
+    gpu_fan: f32,
+    cpu_temp: f32,
     net_mbps: f32,
     elite_running: bool,
     elite_system: String,
@@ -85,6 +101,164 @@ fn powershell(script: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Default)]
+struct HwinfoData {
+    gpu_temp: f32,
+    gpu_hotspot: f32,
+    gpu_power: f32,
+    gpu_clock: f32,
+    gpu_fan: f32,
+    cpu_temp: f32,
+}
+
+#[cfg(windows)]
+#[repr(C, packed)]
+struct HwinfoHeader {
+    signature: u32,
+    version: u32,
+    revision: u32,
+    poll_time: i64,
+    sensor_offset: u32,
+    sensor_size: u32,
+    sensor_count: u32,
+    reading_offset: u32,
+    reading_size: u32,
+    reading_count: u32,
+    polling_period: u32,
+}
+
+#[cfg(windows)]
+#[repr(C, packed)]
+struct HwinfoSensor {
+    sensor_id: u32,
+    sensor_instance: u32,
+    name_orig: [i8; 128],
+    name_user: [i8; 128],
+    utf_name_user: [u8; 128],
+}
+
+#[cfg(windows)]
+#[repr(C, packed)]
+struct HwinfoReading {
+    reading_type: i32,
+    sensor_index: u32,
+    reading_id: u32,
+    label_orig: [i8; 128],
+    label_user: [i8; 128],
+    unit: [i8; 16],
+    value: f64,
+    value_min: f64,
+    value_max: f64,
+    value_avg: f64,
+    utf_label_user: [u8; 128],
+    utf_unit: [u8; 16],
+}
+
+#[cfg(windows)]
+fn c_string(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).trim().to_string()
+}
+
+#[cfg(windows)]
+fn read_hwinfo() -> Option<HwinfoData> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Memory::{
+        MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ,
+    };
+
+    let name: Vec<u16> = "Global\\HWiNFO_SENS_SM2\0".encode_utf16().collect();
+    let handle: HANDLE = unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, PCWSTR(name.as_ptr())) }
+        .ok()?;
+    let view = unsafe { MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 0) };
+    if view.Value.is_null() {
+        unsafe { windows::Win32::Foundation::CloseHandle(handle) }.ok();
+        return None;
+    }
+
+    let base = view.Value as *const u8;
+    let mut out = HwinfoData::default();
+    unsafe {
+        let header = &*(base as *const HwinfoHeader);
+        if header.signature.to_le_bytes() != *b"HWiS" || header.sensor_count == 0 || header.reading_count == 0 {
+            let _ = UnmapViewOfFile(view);
+            let _ = windows::Win32::Foundation::CloseHandle(handle);
+            return None;
+        }
+        let sensor_count = (header.sensor_count as usize).min(4096);
+        let reading_count = (header.reading_count as usize).min(16384);
+        let mut sensor_names = Vec::with_capacity(sensor_count);
+        for index in 0..sensor_count {
+            let sensor = &*((base.add(header.sensor_offset as usize))
+                .add(index * header.sensor_size as usize) as *const HwinfoSensor);
+            let label = if header.version >= 2 {
+                c_string(&sensor.utf_name_user)
+            } else {
+                let bytes: Vec<u8> = sensor.name_user.iter().map(|b| *b as u8).collect();
+                c_string(&bytes)
+            };
+            sensor_names.push(label);
+        }
+
+        for index in 0..reading_count {
+            let reading = &*((base.add(header.reading_offset as usize))
+                .add(index * header.reading_size as usize) as *const HwinfoReading);
+            let label = if header.version >= 2 {
+                c_string(&reading.utf_label_user)
+            } else {
+                let bytes: Vec<u8> = reading.label_user.iter().map(|b| *b as u8).collect();
+                c_string(&bytes)
+            };
+            let sensor = sensor_names
+                .get(reading.sensor_index as usize)
+                .cloned()
+                .unwrap_or_default();
+            let lower = label.to_ascii_lowercase();
+            let sensor_lower = sensor.to_ascii_lowercase();
+            let is_gpu = sensor_lower.contains("radeon rx 9070")
+                || sensor_lower.contains("amd radeon")
+                || lower.contains("gpu");
+            let value = reading.value as f32;
+            if is_gpu && lower.contains("hot") && out.gpu_hotspot == 0.0 {
+                out.gpu_hotspot = value;
+            } else if is_gpu && lower.contains("temperature") && lower.contains("gpu") && out.gpu_temp == 0.0 {
+                out.gpu_temp = value;
+            } else if is_gpu && lower.contains("temperature") && out.gpu_temp == 0.0 {
+                out.gpu_temp = value;
+            } else if is_gpu && lower.contains("power") && out.gpu_power == 0.0 {
+                out.gpu_power = value;
+            } else if is_gpu && lower.contains("clock") && out.gpu_clock == 0.0 {
+                out.gpu_clock = value;
+            } else if is_gpu && lower.contains("fan") && out.gpu_fan == 0.0 {
+                out.gpu_fan = value;
+            } else if !is_gpu && (lower.contains("tctl") || lower.contains("cpu package") || lower.contains("cpu temperature")) && out.cpu_temp == 0.0 {
+                out.cpu_temp = value;
+            }
+        }
+        let _ = UnmapViewOfFile(view);
+        let _ = windows::Win32::Foundation::CloseHandle(handle);
+    }
+    Some(out)
+}
+
+#[cfg(not(windows))]
+fn read_hwinfo() -> Option<HwinfoData> {
+    None
+}
+
+#[cfg(not(windows))]
+#[derive(Clone, Copy, Debug, Default)]
+struct HwinfoData {
+    gpu_temp: f32,
+    gpu_hotspot: f32,
+    gpu_power: f32,
+    gpu_clock: f32,
+    gpu_fan: f32,
+    cpu_temp: f32,
+}
+
 fn detect_monitors() -> Vec<Monitor> {
     let script = r#"
 Add-Type -AssemblyName System.Windows.Forms
@@ -116,7 +290,9 @@ function Num($v, $default = 0) {
 $cpuSample = Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 1 -MaxSamples 2 -ErrorAction SilentlyContinue | Select-Object -Last 1
 $cpu = if ($cpuSample) { ($cpuSample.CounterSamples | Measure-Object -Property CookedValue -Sum).Sum } else { 0 }
 $gpuSample = Get-Counter '\GPU Engine(*)\Utilization Percentage' -SampleInterval 1 -MaxSamples 2 -ErrorAction SilentlyContinue | Select-Object -Last 1
-$gpuUtil = if ($gpuSample) { ($gpuSample.CounterSamples | Measure-Object -Property CookedValue -Sum).Sum } else { 0 }
+$gpuUtil = if ($gpuSample) { ($gpuSample.CounterSamples | Measure-Object -Property CookedValue -Maximum).Maximum } else { 0 }
+if ($null -eq $gpuUtil) { $gpuUtil = 0 }
+$gpuUtil = [Math]::Min(100, [Math]::Max(0, $gpuUtil))
 $netSample = Get-Counter '\Network Interface(*)\Bytes Total/sec' -SampleInterval 1 -MaxSamples 2 -ErrorAction SilentlyContinue | Select-Object -Last 1
 $netBytes = if ($netSample) { ($netSample.CounterSamples | Measure-Object -Property CookedValue -Sum).Sum } else { 0 }
 $os = Get-CimInstance Win32_OperatingSystem
@@ -170,10 +346,31 @@ if ($metricLine -and $metricLine -match 'aec_frozen=True') { $aecFrozen = $true 
   aec_frozen = [bool]$aecFrozen
 } | ConvertTo-Json -Compress -Depth 4
 "#;
-    match powershell(script) {
+    let mut metrics = match powershell(script) {
         Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
         Err(_) => Metrics::default(),
+    };
+    if let Some(hwinfo) = read_hwinfo() {
+        if hwinfo.gpu_temp > 0.0 {
+            metrics.gpu_temp = hwinfo.gpu_temp;
+        }
+        if hwinfo.gpu_hotspot > 0.0 {
+            metrics.gpu_hotspot = hwinfo.gpu_hotspot;
+        }
+        if hwinfo.gpu_power > 0.0 {
+            metrics.gpu_power = hwinfo.gpu_power;
+        }
+        if hwinfo.gpu_clock > 0.0 {
+            metrics.gpu_clock = hwinfo.gpu_clock;
+        }
+        if hwinfo.gpu_fan > 0.0 {
+            metrics.gpu_fan = hwinfo.gpu_fan;
+        }
+        if hwinfo.cpu_temp > 0.0 {
+            metrics.cpu_temp = hwinfo.cpu_temp;
+        }
     }
+    metrics
 }
 
 struct App {
@@ -233,141 +430,159 @@ impl eframe::App for App {
             Self::push_history(&mut self.net_history, self.metrics.net_mbps);
         }
 
-        egui::TopBottomPanel::top("cc-top").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Boom-Box Command Center");
-                ui.separator();
-                for profile in [Profile::Auto, Profile::Gaming, Profile::Elite, Profile::Webgame, Profile::System] {
-                    if ui.selectable_value(&mut self.profile, profile, profile.label()).clicked() {
-                        self.profile = profile;
+        egui::TopBottomPanel::top("cc-top")
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(10, 6)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("SIDEWINDER // COMMAND CENTER").monospace().size(13.0).strong().color(GREEN));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new(self.metrics.updated.clone()).monospace().size(11.0).color(CYAN));
+                    });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for profile in [Profile::Auto, Profile::Gaming, Profile::Elite, Profile::Webgame, Profile::System] {
+                        let active = self.effective_profile() == profile;
+                        let color = if active { GREEN } else { MUTED };
+                        if ui.add(egui::Button::new(egui::RichText::new(profile.label().to_uppercase()).monospace().size(10.0).color(color))).clicked() {
+                            self.profile = profile;
+                        }
                     }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(format!("{}  •  Profile: {}", self.metrics.updated, self.effective_profile().label()));
                 });
             });
-        });
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            let profile = self.effective_profile();
-            ui.horizontal_wrapped(|ui| {
-                metric_card(ui, "CPU", &format!("{:.0}%", self.metrics.cpu), &self.metrics.cpu_name, Color32::from_rgb(88, 214, 141));
-                metric_card(ui, "GPU", &format!("{:.0}%", self.metrics.gpu_util), &self.metrics.gpu_name, Color32::from_rgb(124, 156, 255));
-                metric_card(ui, "RAM", &format!("{:.1} / {:.0} GB", self.metrics.ram_used_gb, self.metrics.ram_total_gb), "system memory", Color32::from_rgb(240, 184, 92));
-                metric_card(ui, "DISK C", &format!("{:.0} GB free", self.metrics.disk_free_gb), &format!("of {:.0} GB", self.metrics.disk_total_gb), Color32::from_rgb(200, 140, 255));
-                metric_card(ui, "NET", &format!("{:.1} Mb/s", self.metrics.net_mbps), "total interface traffic", Color32::from_rgb(110, 220, 220));
-            });
-
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                let graph_w = ui.available_width() / 2.0 - 8.0;
-                graph(ui, "CPU history %", &self.cpu_history, 100.0, graph_w, Color32::from_rgb(88, 214, 141));
-                ui.add_space(8.0);
-                graph(ui, "GPU history %", &self.gpu_history, 100.0, graph_w, Color32::from_rgb(124, 156, 255));
-            });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let graph_w = ui.available_width() / 2.0 - 8.0;
-                graph(ui, "RAM history GB", &self.ram_history, self.metrics.ram_total_gb.max(1.0), graph_w, Color32::from_rgb(240, 184, 92));
-                ui.add_space(8.0);
-                graph(ui, "Network history Mb/s", &self.net_history, self.metrics.net_mbps.max(1.0) * 1.5, graph_w, Color32::from_rgb(110, 220, 220));
-            });
-
-            ui.add_space(10.0);
-            match profile {
-                Profile::Elite => elite_panel(ui, &self.metrics),
-                Profile::Gaming => gaming_panel(ui, &self.metrics),
-                Profile::Webgame => webgame_panel(ui, &self.metrics),
-                Profile::System => system_panel(ui, &self.metrics),
-                Profile::Auto => {
-                    if self.metrics.elite_running {
-                        elite_panel(ui, &self.metrics);
-                    } else {
-                        gaming_panel(ui, &self.metrics);
-                    }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                gpu_panel(ui, &self.metrics, &self.gpu_history);
+                system_panel(ui, &self.metrics, &self.cpu_history, &self.ram_history, &self.net_history);
+                match self.effective_profile() {
+                    Profile::Elite => elite_panel(ui, &self.metrics),
+                    Profile::Webgame => webgame_panel(ui, &self.metrics),
+                    Profile::System => hardware_panel(ui, &self.metrics),
+                    _ => audio_panel(ui, &self.metrics),
                 }
-            }
+            });
         });
 
         ctx.request_repaint_after(Duration::from_millis(500));
     }
 }
 
-fn metric_card(ui: &mut egui::Ui, title: &str, value: &str, sub: &str, color: Color32) {
+fn hud_panel(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
-        .fill(Color32::from_rgb(24, 28, 36))
-        .corner_radius(egui::CornerRadius::same(10))
-        .inner_margin(12.0)
+        .fill(PANEL)
+        .stroke(egui::Stroke::new(1.0_f32, GRID))
+        .corner_radius(egui::CornerRadius::same(2))
+        .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
-            ui.set_min_width(170.0);
-            ui.label(egui::RichText::new(title).size(11.0).strong().color(color));
-            ui.label(egui::RichText::new(value).size(22.0).strong());
-            ui.label(egui::RichText::new(sub).size(11.0).color(Color32::from_rgb(150, 158, 175)));
-        });
-}
-
-fn graph(ui: &mut egui::Ui, title: &str, values: &VecDeque<f32>, max: f32, width: f32, color: Color32) {
-    ui.vertical(|ui| {
-        ui.label(egui::RichText::new(title).size(11.0).color(Color32::from_rgb(150, 158, 175)));
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(120.0), 74.0), egui::Sense::hover());
-        ui.painter().rect_filled(rect, egui::CornerRadius::same(6), Color32::from_rgb(18, 22, 30));
-        if values.len() < 2 {
-            return;
-        }
-        let step = rect.width() / (HISTORY as f32 - 1.0);
-        let points: Vec<Pos2> = values
-            .iter()
-            .enumerate()
-            .map(|(i, value)| {
-                let x = rect.left() + i as f32 * step;
-                let normalized = (*value / max.max(0.001)).clamp(0.0, 1.0);
-                Pos2::new(x, rect.bottom() - rect.height() * normalized)
-            })
-            .collect();
-        ui.painter().add(egui::Shape::line(points, egui::Stroke::new(2.0_f32, color)));
-    });
-}
-
-fn panel(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(Color32::from_rgb(24, 28, 36))
-        .corner_radius(egui::CornerRadius::same(10))
-        .inner_margin(12.0)
-        .show(ui, |ui| {
-            ui.label(egui::RichText::new(title).size(14.0).strong());
+            ui.horizontal(|ui| {
+                let (mark, _) = ui.allocate_exact_size(Vec2::new(4.0, 12.0), egui::Sense::hover());
+                ui.painter().rect_filled(mark, egui::CornerRadius::ZERO, GREEN);
+                ui.label(egui::RichText::new(title).monospace().size(11.0).strong().color(GREEN));
+            });
+            ui.add_space(4.0);
             body(ui);
         });
 }
 
-fn elite_panel(ui: &mut egui::Ui, metrics: &Metrics) {
-    panel(ui, "Elite Dangerous", |ui| {
-        ui.label(if metrics.elite_running { "Running" } else { "Not running" });
-        ui.label(format!("System: {}", if metrics.elite_system.is_empty() { "unknown" } else { &metrics.elite_system }));
-        ui.label(format!("Ship: {}", if metrics.elite_ship.is_empty() { "unknown" } else { &metrics.elite_ship }));
+fn stat_row(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(label).monospace().size(10.0).color(MUTED));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new(value).monospace().size(12.0).strong().color(color));
+        });
     });
 }
 
-fn gaming_panel(ui: &mut egui::Ui, metrics: &Metrics) {
-    panel(ui, "Gaming", |ui| {
-        ui.label(format!("GPU: {} @ {:.0}%", metrics.gpu_name, metrics.gpu_util));
-        ui.label(format!("CPU: {:.0}%", metrics.cpu));
-        ui.label("FPS/frame-time source can be added next.");
+fn meter_bar(ui: &mut egui::Ui, value: f32, max: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, GRID);
+    let width = rect.width() * (value / max.max(0.001)).clamp(0.0, 1.0);
+    let lit = Rect::from_min_size(rect.min, Vec2::new(width, rect.height()));
+    let bar_color = if value / max.max(0.001) > 0.95 { RED } else if value / max.max(0.001) > 0.85 { AMBER } else { color };
+    ui.painter().rect_filled(lit, egui::CornerRadius::ZERO, bar_color);
+}
+
+fn graph_line(ui: &mut egui::Ui, values: &VecDeque<f32>, max: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, BG);
+    for i in 1..4 {
+        let y = rect.top() + rect.height() * i as f32 / 4.0;
+        ui.painter().line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], egui::Stroke::new(1.0_f32, GRID));
+    }
+    if values.len() < 2 { return; }
+    let step = rect.width() / (HISTORY as f32 - 1.0);
+    let points: Vec<Pos2> = values.iter().enumerate().map(|(i, value)| {
+        let normalized = (*value / max.max(0.001)).clamp(0.0, 1.0);
+        Pos2::new(rect.left() + i as f32 * step, rect.bottom() - rect.height() * normalized)
+    }).collect();
+    ui.painter().add(egui::Shape::line(points, egui::Stroke::new(1.5_f32, color)));
+}
+
+fn gpu_panel(ui: &mut egui::Ui, metrics: &Metrics, history: &VecDeque<f32>) {
+    hud_panel(ui, "GPU // RADEON RX 9070 XT", |ui| {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("{:.0}", metrics.gpu_util)).monospace().size(34.0).strong().color(GREEN));
+            ui.label(egui::RichText::new("%").monospace().size(16.0).color(GREEN));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new("CORE LOAD").monospace().size(9.0).color(MUTED));
+            });
+        });
+        meter_bar(ui, metrics.gpu_util, 100.0, GREEN);
+        stat_row(ui, "TEMP", &format!("{:.0} C", metrics.gpu_temp), if metrics.gpu_temp > 80.0 { RED } else { CYAN });
+        stat_row(ui, "HOT SPOT", &format!("{:.0} C", metrics.gpu_hotspot), if metrics.gpu_hotspot > 95.0 { RED } else { AMBER });
+        stat_row(ui, "POWER", &format!("{:.0} W", metrics.gpu_power), PURPLE);
+        stat_row(ui, "CLOCK", &format!("{:.0} MHz", metrics.gpu_clock), CYAN);
+        stat_row(ui, "FAN", &format!("{:.0} RPM", metrics.gpu_fan), CYAN);
+        stat_row(ui, "VRAM", &format!("{:.1} GB", metrics.gpu_vram_gb), PURPLE);
+        graph_line(ui, history, 100.0, GREEN);
+    });
+}
+
+fn system_panel(ui: &mut egui::Ui, metrics: &Metrics, cpu: &VecDeque<f32>, ram: &VecDeque<f32>, net: &VecDeque<f32>) {
+    hud_panel(ui, "SYSTEM // TELEMETRY", |ui| {
+        stat_row(ui, "CPU", &format!("{:.0}%  {:.0} C", metrics.cpu, metrics.cpu_temp), CYAN);
+        meter_bar(ui, metrics.cpu, 100.0, CYAN);
+        graph_line(ui, cpu, 100.0, CYAN);
+        stat_row(ui, "RAM", &format!("{:.1}/{:.0} GB", metrics.ram_used_gb, metrics.ram_total_gb), AMBER);
+        meter_bar(ui, metrics.ram_used_gb, metrics.ram_total_gb.max(1.0), AMBER);
+        graph_line(ui, ram, metrics.ram_total_gb.max(1.0), AMBER);
+        stat_row(ui, "DISK C", &format!("{:.0} GB FREE", metrics.disk_free_gb), PURPLE);
+        stat_row(ui, "NETWORK", &format!("{:.1} Mb/s", metrics.net_mbps), CYAN);
+        graph_line(ui, net, metrics.net_mbps.max(1.0) * 1.5, CYAN);
+    });
+}
+
+fn elite_panel(ui: &mut egui::Ui, metrics: &Metrics) {
+    hud_panel(ui, "ELITE DANGEROUS // NAV", |ui| {
+        stat_row(ui, "STATUS", if metrics.elite_running { "ACTIVE" } else { "OFFLINE" }, if metrics.elite_running { GREEN } else { MUTED });
+        stat_row(ui, "SYSTEM", if metrics.elite_system.is_empty() { "UNKNOWN" } else { &metrics.elite_system }, CYAN);
+        stat_row(ui, "SHIP", if metrics.elite_ship.is_empty() { "UNKNOWN" } else { &metrics.elite_ship }, PURPLE);
+    });
+}
+
+fn audio_panel(ui: &mut egui::Ui, metrics: &Metrics) {
+    hud_panel(ui, "SSSS // AUDIO LINK", |ui| {
+        stat_row(ui, "ENGINE", if metrics.ssss_running { "ONLINE" } else { "OFFLINE" }, if metrics.ssss_running { GREEN } else { MUTED });
+        stat_row(ui, "SIDETONE", &format!("{:.4}", metrics.sidetone_peak), CYAN);
+        stat_row(ui, "AEC DELAY", &format!("{} ms", (metrics.aec_lag as f32 / 48.0).round() as u32), PURPLE);
+        stat_row(ui, "AEC STATE", if metrics.aec_frozen { "FROZEN" } else { "ADAPTING" }, if metrics.aec_frozen { AMBER } else { GREEN });
     });
 }
 
 fn webgame_panel(ui: &mut egui::Ui, metrics: &Metrics) {
-    panel(ui, "Webgames", |ui| {
-        ui.label(format!("Commit: {:.1} GB", metrics.commit_gb));
-        ui.label(format!("RAM: {:.1} / {:.0} GB", metrics.ram_used_gb, metrics.ram_total_gb));
-        ui.label("Browser acceleration and memory pressure are the key signals here.");
+    hud_panel(ui, "WEBGAME // MEMORY WATCH", |ui| {
+        stat_row(ui, "RAM", &format!("{:.1}/{:.0} GB", metrics.ram_used_gb, metrics.ram_total_gb), AMBER);
+        stat_row(ui, "COMMIT", &format!("{:.1} GB", metrics.commit_gb), PURPLE);
+        stat_row(ui, "GPU", &format!("{:.0}%", metrics.gpu_util), GREEN);
     });
 }
 
-fn system_panel(ui: &mut egui::Ui, metrics: &Metrics) {
-    panel(ui, "System", |ui| {
-        ui.label(&metrics.cpu_name);
-        ui.label(&metrics.gpu_name);
-        ui.label(format!("VRAM reported: {:.1} GB", metrics.gpu_vram_gb));
+fn hardware_panel(ui: &mut egui::Ui, metrics: &Metrics) {
+    hud_panel(ui, "HARDWARE // IDENTITY", |ui| {
+        stat_row(ui, "CPU", &metrics.cpu_name, CYAN);
+        stat_row(ui, "GPU", &metrics.gpu_name, GREEN);
+        stat_row(ui, "VRAM", &format!("{:.1} GB", metrics.gpu_vram_gb), PURPLE);
+        stat_row(ui, "HWINFO", if metrics.gpu_temp > 0.0 { "LINKED" } else { "NOT RUNNING" }, if metrics.gpu_temp > 0.0 { GREEN } else { AMBER });
     });
 }
 
@@ -377,8 +592,8 @@ fn main() -> eframe::Result<()> {
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Boom-Box Command Center")
-            .with_inner_size([1000.0, 760.0])
-            .with_min_inner_size([720.0, 520.0]),
+            .with_inner_size([720.0, 860.0])
+            .with_min_inner_size([540.0, 680.0]),
         ..Default::default()
     };
     if let Some(monitor) = smallest {
@@ -389,6 +604,17 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Boom-Box Command Center",
         options,
-        Box::new(|_cc| Ok(Box::new(App::new()))),
+        Box::new(|cc| {
+            let mut visuals = cc.egui_ctx.style().visuals.clone();
+            visuals.dark_mode = true;
+            visuals.panel_fill = PANEL;
+            visuals.window_fill = PANEL;
+            visuals.faint_bg_color = BG;
+            visuals.widgets.noninteractive.bg_fill = BG;
+            visuals.widgets.inactive.bg_fill = BG;
+            visuals.widgets.hovered.bg_fill = GRID;
+            cc.egui_ctx.set_visuals(visuals);
+            Ok(Box::new(App::new()))
+        }),
     )
 }

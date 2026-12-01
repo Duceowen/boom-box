@@ -481,12 +481,13 @@ dependencies = [
 
 [[package]]
 name = "command-center"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "eframe",
  "egui",
  "serde",
  "serde_json",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -1802,7 +1803,7 @@ dependencies = [
 
 [[package]]
 name = "boombox-app"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "eframe",
  "egui",
@@ -1821,7 +1822,7 @@ dependencies = [
 
 [[package]]
 name = "boombox-backend"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "boombox-config",
  "boombox-dsp",
@@ -1837,7 +1838,7 @@ dependencies = [
 
 [[package]]
 name = "boombox-config"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "boombox-dsp",
  "serde",
@@ -1849,7 +1850,7 @@ dependencies = [
 
 [[package]]
 name = "boombox-dsp"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "dfn3_rs",
  "hush-vani",
@@ -1864,7 +1865,7 @@ dependencies = [
 
 [[package]]
 name = "boombox-engine"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "boombox-config",
  "boombox-dsp",
