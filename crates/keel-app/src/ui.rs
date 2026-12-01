@@ -166,6 +166,7 @@ impl Boom-BoxApp {
         match result {
             Ok(profile) => {
                 self.config.mic.voice_profile = profile;
+                self.config.mic.voice_profile_invalid = false;
                 self.config.mic.voice.mode = VoiceMode::Target;
                 self.enroll_error = None;
                 self.enroll_stage = EnrollStage::Result;
@@ -970,11 +971,14 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                         self.enroll_countdown = None;
                         self.enroll_error = None;
                     }
-                    if enrolled && ui.button(self.t("mic.target.clear")).clicked() {
+                    if (enrolled || self.config.mic.voice_profile_invalid) && ui.button(self.t("mic.target.clear")).clicked() {
                         self.config.mic.voice_profile.clear();
+                        self.config.mic.voice_profile_invalid = false;
                         self.push();
                     }
-                    let status = if !enrolled {
+                    let status = if self.config.mic.voice_profile_invalid {
+                        "Saved profile needs repair — run guided enrollment.".to_string()
+                    } else if !enrolled {
                         "Needs enrollment — guided setup is recommended.".to_string()
                     } else if self.snap.target_status.is_empty() {
                         "Voice profile ready.".to_string()
@@ -1239,7 +1243,7 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                         ui.add_space(4.0);
                         ui.label("The voice model runs only while this mode is selected. The voice profile is stored on this computer and is never uploaded.");
                         ui.add_space(4.0);
-                        ui.label("We will check your microphone first, count down, then collect three good voice samples. Quiet or unclear samples are skipped instead of failing the whole setup.");
+                        ui.label("We will check your microphone first, count down, then collect three short samples. Matching samples are kept; quiet or unclear ones are skipped. If one sample sounds off, the best matching pair is used instead of failing the whole setup.");
                         ui.add_space(8.0);
                         if ui.button("Start microphone check").clicked() {
                             self.enroll_stage = EnrollStage::Check;

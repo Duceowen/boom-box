@@ -247,11 +247,11 @@ impl Default for VoiceParams {
     fn default() -> Self {
         Self {
             mode: VoiceMode::Off,
-            strength: 0.85,
+            strength: 0.8,
             pitch_semitones: 0.0,
             formant_semitones: 0.0,
             pitch_mix: 1.0,
-            target_threshold: 0.5,
+            target_threshold: 0.42,
         }
     }
 }

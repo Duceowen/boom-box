@@ -15,9 +15,10 @@ use crate::{db_to_lin, smooth_coeff, VoiceMode, VoiceParams, SAMPLE_RATE};
 const MODEL_BYTES: u64 = 26_530_309;
 const EMBEDDING_DIM: usize = 256;
 const WINDOW: usize = 12_000;
-const ENROLL_WINDOW: usize = 16_000;
+const ENROLL_WINDOW: usize = 8_000;
 const ENROLL_SAMPLES: usize = 3;
-const ENROLL_TIMEOUT: Duration = Duration::from_secs(30);
+const ENROLL_TIMEOUT: Duration = Duration::from_secs(15);
+const MIN_CONSISTENCY: f32 = 0.20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EnrollmentInfo {
@@ -98,7 +99,7 @@ impl SpeakerModel {
                 voiced.extend_from_slice(frame);
             }
         }
-        if voiced.len() < 8_000 {
+        if voiced.len() < 4_000 {
             return Ok(None);
         }
         let features = fbank(&voiced);
@@ -581,20 +582,24 @@ impl TargetVoiceGate {
 
     fn finish_enrollment(&mut self) {
         let consistency = consistency(&self.enrollment_embeddings);
-        if consistency < 0.35 {
+        let Some(profile) = robust_centroid(&self.enrollment_embeddings) else {
             self.fail_enrollment(
-                "The samples sounded like different voices. Please try again.".into(),
+                "The samples did not form a usable profile. Try again in a quieter room.".into(),
             );
             return;
-        }
-        let Some(profile) = centroid(&self.enrollment_embeddings) else {
-            self.fail_enrollment("The voice samples did not form a profile.".into());
-            return;
         };
+        if consistency < MIN_CONSISTENCY {
+            // Keep the best matching subset instead of discarding the attempt.
+            self.status = format!(
+                "Profile saved from the best matching samples (match {:.2}).",
+                consistency
+            );
+        } else {
+            self.status = format!("Voice profile ready (match {:.2}).", consistency);
+        }
         self.enrolling = false;
         self.enrollment_active = false;
         self.enrollment_result = Some(Ok(profile));
-        self.status = "Voice profile ready. Target Voice is on.".into();
         if !self.enabled {
             self.stop_worker();
         }
@@ -662,6 +667,24 @@ fn centroid(samples: &[Vec<f32>]) -> Option<Vec<f32>> {
         *value /= samples.len() as f32;
     }
     normalize(sum)
+}
+
+fn robust_centroid(samples: &[Vec<f32>]) -> Option<Vec<f32>> {
+    if samples.len() <= 2 || consistency(samples) >= MIN_CONSISTENCY {
+        return centroid(samples);
+    }
+    // One sample can be affected by coughing, a door, or a phone buzzing.
+    // Keep the two closest embeddings instead of rejecting the whole attempt.
+    let mut best = (0usize, 1usize, -1.0f32);
+    for at in 0..samples.len() {
+        for other in (at + 1)..samples.len() {
+            let score = cosine(&samples[at], &samples[other]);
+            if score > best.2 {
+                best = (at, other, score);
+            }
+        }
+    }
+    centroid(&[samples[best.0].clone(), samples[best.1].clone()])
 }
 
 fn consistency(samples: &[Vec<f32>]) -> f32 {

@@ -15,7 +15,7 @@ use boombox_dsp::{CompressorParams, EqBand, EqSettings, GateParams, VoiceParams,
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 
-pub const CONFIG_VERSION: u32 = 5;
+pub const CONFIG_VERSION: u32 = 6;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -219,6 +219,9 @@ pub struct MicConfig {
     pub voice: VoiceParams,
     pub mic_type: boombox_dsp::MicType,
     pub voice_profile: Vec<f32>,
+    /// True when a saved profile exists but cannot currently be used.
+    #[serde(default)]
+    pub voice_profile_invalid: bool,
     pub compressor: CompressorParams,
     pub eq: EqSettings,
     /// 80 Hz high-pass in front of the voice. Part of the Clean preset.
@@ -239,6 +242,7 @@ impl Default for MicConfig {
             voice: VoiceParams::default(),
             mic_type: boombox_dsp::MicType::Unknown,
             voice_profile: Vec::new(),
+            voice_profile_invalid: false,
             compressor: CompressorParams::default(),
             eq: EqSettings::flat(),
             highpass: true,
@@ -448,9 +452,12 @@ impl Config {
         self.mic.voice.formant_semitones = self.mic.voice.formant_semitones.clamp(-12.0, 12.0);
         self.mic.voice.pitch_mix = self.mic.voice.pitch_mix.clamp(0.0, 1.0);
         self.mic.voice.target_threshold = self.mic.voice.target_threshold.clamp(0.2, 0.8);
+        let had_profile = !self.mic.voice_profile.is_empty();
         self.mic.voice_profile.retain(|value| value.is_finite());
         if self.mic.voice_profile.len() != 256 {
-            self.mic.voice_profile.clear();
+            // Keep the saved data instead of deleting it. The UI marks it as
+            // needing repair, and enrollment can replace it later.
+            self.mic.voice_profile_invalid = had_profile;
         } else {
             let norm = self
                 .mic
@@ -463,8 +470,9 @@ impl Config {
                 for value in &mut self.mic.voice_profile {
                     *value /= norm;
                 }
+                self.mic.voice_profile_invalid = false;
             } else {
-                self.mic.voice_profile.clear();
+                self.mic.voice_profile_invalid = had_profile;
             }
         }
         self.mic.compressor.threshold_db = self.mic.compressor.threshold_db.clamp(-60.0, 0.0);
@@ -505,6 +513,12 @@ impl Config {
             cfg.allow_volume_over_100 = cfg.master_volume > 1.0
                 || cfg.mic.volume > 1.0
                 || cfg.channels.iter().any(|c| c.volume > 1.0);
+        }
+        if cfg.version < 6 {
+            // Older target profiles were too strict. Relax them unless the
+            // person had deliberately chosen a looser threshold.
+            cfg.mic.voice.target_threshold = cfg.mic.voice.target_threshold.min(0.42);
+            cfg.mic.voice.strength = cfg.mic.voice.strength.min(0.8);
         }
         cfg.sanitize();
         Ok(cfg)
@@ -1520,7 +1534,8 @@ mod tests {
         assert_eq!(config.mic.voice.formant_semitones, -12.0);
         assert_eq!(config.mic.voice.pitch_mix, 1.0);
         assert_eq!(config.mic.voice.target_threshold, 0.8);
-        assert!(config.mic.voice_profile.is_empty());
+        assert_eq!(config.mic.voice_profile, vec![3.0, 4.0]);
+        assert!(config.mic.voice_profile_invalid);
     }
 
     #[test]
