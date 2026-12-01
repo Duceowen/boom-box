@@ -15,6 +15,7 @@ mod dynamics;
 mod echo;
 mod eq;
 mod speaker;
+mod spectrum;
 mod suppressor;
 mod voice;
 
@@ -23,6 +24,7 @@ pub use dynamics::{AutoLeveler, Compressor, CompressorParams, Gate, GateParams};
 pub use echo::AcousticEchoCanceller;
 pub use eq::{EqBand, EqSettings, StereoEq, MAX_BANDS};
 pub use speaker::TargetVoiceGate;
+pub use spectrum::{Spectrum, SPECTRUM_BANDS, SPECTRUM_LABELS};
 pub use suppressor::{bin_gain, Suppressor, SuppressorParams};
 pub use voice::{MicType, VoiceCleaner, VoiceMode, VoiceParams};
 

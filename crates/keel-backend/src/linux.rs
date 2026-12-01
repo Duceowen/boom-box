@@ -161,6 +161,8 @@ impl Session {
             aec_residual_rms: 0.0,
             aec_lag: 0,
             aec_frozen: false,
+            mic_spectrum: [0.0; 10],
+            sidetone_spectrum: [0.0; 10],
             sidetone_peak: 0.0,
             status: self
                 .shared

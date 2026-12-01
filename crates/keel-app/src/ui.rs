@@ -16,7 +16,7 @@ use eframe::egui::{
 };
 use boombox_backend::{Session, Snapshot};
 use boombox_config::{Config, RouteTarget, SidetoneSource};
-use boombox_dsp::{response_db, FilterKind, MicType, VoiceMode, SAMPLE_RATE};
+use boombox_dsp::{response_db, FilterKind, MicType, VoiceMode, SAMPLE_RATE, SPECTRUM_BANDS, SPECTRUM_LABELS};
 use boombox_engine::DspParams;
 
 use crate::i18n::I18n;
@@ -35,6 +35,7 @@ pub struct Boom-BoxApp {
     update_rx: Option<Receiver<Result<Release, String>>>,
     update_status: String,
     update_release: Option<Release>,
+    meter_floor_db: f32,
     error: Option<String>,
     snap: Snapshot,
     preview: [bool; 4],
@@ -86,6 +87,7 @@ impl Boom-BoxApp {
         let app = Self {
             config, path, session: None, boot_rx: Some(rx), games_rx: Some(games_rx), error: None,
             update_rx: None, update_status: String::new(), update_release: None,
+            meter_floor_db: -60.0,
             snap: Snapshot::default(), preview: [false; 4], themes, i18n,
             eq: None, band: 0, dirty: None, egg_clicks: 0, egg_until: None,
             levels: [0.0; 6], wizard_step: 0, defaults_applied: false, tray,
@@ -743,16 +745,23 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
     fn diagnostics_page(&mut self, ui: &mut Ui, colors: &Colors) {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.label(RichText::new("Audio Diagnostics").size(20.0).strong().color(colors.text));
-            ui.label(RichText::new("Live dBFS levels. Peak hold decays in the audio engine.").size(12.0).color(colors.text_muted));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Meter floor").size(12.0).color(colors.text_muted));
+                for floor in [-90.0_f32, -60.0, -40.0, -30.0] {
+                    let text = format!("{:.0} dB", floor);
+                    if ui.selectable_value(&mut self.meter_floor_db, floor, text).clicked() { self.meter_floor_db = floor; }
+                }
+            });
+            ui.label(RichText::new("Bars show RMS; white tick is peak hold. Values are RMS / peak dBFS.").size(12.0).color(colors.text_muted));
             ui.add_space(10.0);
 
             Frame::new().fill(colors.bg_elevated).corner_radius(CornerRadius::same(12)).inner_margin(14.0).show(ui, |ui| {
                 ui.label(RichText::new("Microphone / Sidetone").strong().color(colors.mic));
-                db_meter(ui, "Raw mic", self.snap.mic_in_rms, self.snap.mic_in_peak, colors.mic, colors);
-                db_meter(ui, "Headset reference", self.snap.aec_ref_rms, self.snap.aec_ref_peak, colors.accent, colors);
-                db_meter(ui, "AEC residual", self.snap.aec_residual_rms, self.snap.aec_residual_peak, colors.ok, colors);
-                db_meter(ui, "Sidetone", self.snap.sidetone_rms, self.snap.sidetone_peak, colors.mic, colors);
-                db_meter(ui, "Cleaned mic", self.snap.mic_rms, self.snap.mic_peak, colors.warning, colors);
+                db_meter(ui, "Raw mic", self.snap.mic_in_rms, self.snap.mic_in_peak, colors.mic, colors, self.meter_floor_db);
+                db_meter(ui, "Headset reference", self.snap.aec_ref_rms, self.snap.aec_ref_peak, colors.accent, colors, self.meter_floor_db);
+                db_meter(ui, "AEC residual", self.snap.aec_residual_rms, self.snap.aec_residual_peak, colors.ok, colors, self.meter_floor_db);
+                db_meter(ui, "Sidetone", self.snap.sidetone_rms, self.snap.sidetone_peak, colors.mic, colors, self.meter_floor_db);
+                db_meter(ui, "Cleaned mic", self.snap.mic_rms, self.snap.mic_peak, colors.warning, colors, self.meter_floor_db);
                 ui.add_space(6.0);
                 ui.label(RichText::new(format!(
                     "AEC lag: {} samples · {:.1} ms · {}",
@@ -760,6 +769,9 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                     self.snap.aec_lag as f32 / 48.0,
                     if self.snap.aec_frozen { "frozen (near-field/no reference)" } else { "adapting" }
                 )).size(12.0).color(colors.text_muted));
+                ui.add_space(8.0);
+                spectrum_view(ui, "Raw mic spectrum", &self.snap.mic_spectrum, colors.mic, colors, self.meter_floor_db);
+                spectrum_view(ui, "Sidetone spectrum", &self.snap.sidetone_spectrum, colors.accent, colors, self.meter_floor_db);
             });
 
             ui.add_space(10.0);
@@ -768,15 +780,15 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                 for (index, name) in ["Game", "Chat", "Media", "Aux"].iter().enumerate() {
                     let input = self.snap.channel_in_peaks[index];
                     let post = self.snap.channel_post_peaks[index];
-                    db_meter(ui, &format!("{name} input"), input, input, colors.accent, colors);
-                    db_meter(ui, &format!("{name} post"), post, post, colors.ok, colors);
+                    db_meter(ui, &format!("{name} input"), input, input, colors.accent, colors, self.meter_floor_db);
+                    db_meter(ui, &format!("{name} post"), post, post, colors.ok, colors, self.meter_floor_db);
                 }
             });
 
             ui.add_space(10.0);
             Frame::new().fill(colors.bg_elevated).corner_radius(CornerRadius::same(12)).inner_margin(14.0).show(ui, |ui| {
                 ui.label(RichText::new("Output").strong().color(colors.text));
-                db_meter(ui, "Headphones", self.snap.headphone_peak, self.snap.headphone_peak, colors.danger, colors);
+                db_meter(ui, "Headphones", self.snap.headphone_peak, self.snap.headphone_peak, colors.danger, colors, self.meter_floor_db);
             });
         });
     }
@@ -1464,28 +1476,51 @@ fn format_dbfs(linear: f32) -> String {
     }
 }
 
-fn db_norm(linear: f32) -> f32 {
+fn db_norm(linear: f32, floor_db: f32) -> f32 {
     if linear <= 1.0e-6 {
         return 0.0;
     }
-    ((20.0 * linear.log10() + 60.0) / 60.0).clamp(0.0, 1.0)
+    ((20.0 * linear.log10() - floor_db) / -floor_db).clamp(0.0, 1.0)
 }
 
-fn db_meter(ui: &mut Ui, label: &str, rms: f32, peak: f32, color: Color32, colors: &Colors) {
+fn db_meter(ui: &mut Ui, label: &str, rms: f32, peak: f32, color: Color32, colors: &Colors, floor_db: f32) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(11.0).color(colors.text_muted));
         let (rect, _) = ui.allocate_exact_size(Vec2::new(220.0, 12.0), Sense::hover());
         ui.painter().rect_filled(rect, CornerRadius::same(2), colors.bg);
-        let rms_width = rect.width() * db_norm(rms);
+        let rms_width = rect.width() * db_norm(rms, floor_db);
         let rms_rect = Rect::from_min_size(rect.min, Vec2::new(rms_width, rect.height()));
         let meter_color = if peak > 0.99 { colors.danger } else if peak > 0.89 { colors.warning } else { color };
         ui.painter().rect_filled(rms_rect, CornerRadius::same(2), meter_color);
-        let peak_x = rect.left() + rect.width() * db_norm(peak);
+        let peak_x = rect.left() + rect.width() * db_norm(peak, floor_db);
         ui.painter().line_segment(
             [Pos2::new(peak_x, rect.top()), Pos2::new(peak_x, rect.bottom())],
             Stroke::new(2.0_f32, colors.text),
         );
-        ui.label(RichText::new(format!("{} dBFS", format_dbfs(peak))).size(11.0).monospace().color(colors.text));
+        ui.label(RichText::new(format!("{} / {} dBFS", format_dbfs(rms), format_dbfs(peak))).size(11.0).monospace().color(colors.text));
+    });
+}
+
+fn spectrum_view(ui: &mut Ui, title: &str, levels: &[f32; SPECTRUM_BANDS], color: Color32, colors: &Colors, floor_db: f32) {
+    ui.label(RichText::new(title).size(12.0).strong().color(colors.text));
+    let total_width = 460.0;
+    let bar_width = total_width / SPECTRUM_BANDS as f32 - 2.0;
+    ui.horizontal(|ui| {
+        for (index, level) in levels.iter().enumerate() {
+            ui.vertical(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(bar_width, 52.0), Sense::hover());
+                ui.painter().rect_filled(rect, CornerRadius::same(2), colors.bg);
+                let height = rect.height() * db_norm(*level, floor_db);
+                let lit = Rect::from_min_max(
+                    Pos2::new(rect.left(), rect.bottom() - height),
+                    rect.right_bottom(),
+                );
+                let db = 20.0 * (*level).max(1.0e-6).log10();
+                let band_color = if db > -6.0 { colors.danger } else if db > -18.0 { colors.warning } else { color };
+                ui.painter().rect_filled(lit, CornerRadius::same(2), band_color);
+                ui.label(RichText::new(SPECTRUM_LABELS[index]).size(9.0).color(colors.text_muted));
+            });
+        }
     });
 }
 

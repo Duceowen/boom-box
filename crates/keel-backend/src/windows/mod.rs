@@ -23,7 +23,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use boombox_config::{match_key_for, Config, Pin, RouteTarget, SidetoneSource};
-use boombox_dsp::{AcousticEchoCanceller, Biquad, FilterKind, Gate, GateParams};
+use boombox_dsp::{AcousticEchoCanceller, Biquad, FilterKind, Gate, GateParams, Spectrum};
 use boombox_engine::{devices, BlockPeaks, DspParams, LiveApp, Mixer, BLOCK_FRAMES};
 use rtrb::{Producer, RingBuffer};
 use wasapi::{
@@ -86,6 +86,8 @@ struct Shared {
     aec_residual_rms: AtomicU32,
     aec_lag: AtomicU32,
     aec_frozen: AtomicBool,
+    mic_spectrum: [AtomicU32; 10],
+    sidetone_spectrum: [AtomicU32; 10],
     headphone_peak: AtomicU32,
     status: Mutex<String>,
     target_status: Mutex<String>,
@@ -155,6 +157,8 @@ impl Session {
             aec_residual_rms: AtomicU32::new(0),
             aec_lag: AtomicU32::new(0),
             aec_frozen: AtomicBool::new(false),
+            mic_spectrum: std::array::from_fn(|_| AtomicU32::new(0)),
+            sidetone_spectrum: std::array::from_fn(|_| AtomicU32::new(0)),
             headphone_peak: AtomicU32::new(0),
             status: Mutex::new("Starting the user-mode mixer…".into()),
             target_status: Mutex::new(String::new()),
@@ -238,6 +242,12 @@ impl Session {
             aec_residual_rms: load_f32(self.shared.aec_residual_rms.load(Ordering::Relaxed)),
             aec_lag: self.shared.aec_lag.load(Ordering::Relaxed),
             aec_frozen: self.shared.aec_frozen.load(Ordering::Relaxed),
+            mic_spectrum: std::array::from_fn(|i| {
+                load_f32(self.shared.mic_spectrum[i].load(Ordering::Relaxed))
+            }),
+            sidetone_spectrum: std::array::from_fn(|i| {
+                load_f32(self.shared.sidetone_spectrum[i].load(Ordering::Relaxed))
+            }),
             headphone_peak: load_f32(self.shared.headphone_peak.load(Ordering::Relaxed)),
             status: self
                 .shared
@@ -775,6 +785,8 @@ fn engine(
     let mut ambient_hp = Biquad::design(FilterKind::HighPass, 80.0, 0.0, 0.707, 48_000.0);
     let mut ambient_lp = Biquad::design(FilterKind::LowPass, 9_000.0, 0.0, 0.707, 48_000.0);
     let mut ambient_gate = Gate::new(48_000.0);
+    let mut mic_spectrum = Spectrum::new(48_000.0);
+    let mut side_spectrum = Spectrum::new(48_000.0);
     let mut last_app_update = Instant::now();
     let mut target_status = String::new();
     let mut render_write_err = String::new();
@@ -1354,6 +1366,18 @@ fn engine(
         shared
             .aec_frozen
             .store(ambient_aec.is_frozen(), Ordering::Relaxed);
+        for sample in &buffers.mic_raw {
+            mic_spectrum.process(*sample);
+        }
+        for sample in &buffers.sidetone {
+            side_spectrum.process(*sample);
+        }
+        for (index, level) in mic_spectrum.levels().iter().enumerate() {
+            shared.mic_spectrum[index].store(store_f32(*level), Ordering::Relaxed);
+        }
+        for (index, level) in side_spectrum.levels().iter().enumerate() {
+            shared.sidetone_spectrum[index].store(store_f32(*level), Ordering::Relaxed);
+        }
         let _ = &buffers.stream;
         write_channel_outputs(
             &mut extras,
