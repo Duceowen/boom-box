@@ -1,6 +1,8 @@
 // Boom-Box Command Center — first working dashboard build.
 
 use std::collections::VecDeque;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -91,9 +93,11 @@ struct Monitor {
 }
 
 fn powershell(script: &str) -> Result<String, String> {
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
+    let mut command = Command::new("powershell");
+    command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW - keep the collector invisible
+    let output = command.output()
         .map_err(|err| format!("could not start PowerShell: {err}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
@@ -434,16 +438,16 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(10, 6)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("SIDEWINDER // COMMAND CENTER").monospace().size(13.0).strong().color(GREEN));
+                    ui.label(egui::RichText::new("SIDEWINDER // COMMAND CENTER").monospace().size(16.0).strong().color(GREEN));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(egui::RichText::new(self.metrics.updated.clone()).monospace().size(11.0).color(CYAN));
+                        ui.label(egui::RichText::new(self.metrics.updated.clone()).monospace().size(14.0).color(CYAN));
                     });
                 });
                 ui.horizontal_wrapped(|ui| {
                     for profile in [Profile::Auto, Profile::Gaming, Profile::Elite, Profile::Webgame, Profile::System] {
                         let active = self.effective_profile() == profile;
                         let color = if active { GREEN } else { MUTED };
-                        if ui.add(egui::Button::new(egui::RichText::new(profile.label().to_uppercase()).monospace().size(10.0).color(color))).clicked() {
+                        if ui.add(egui::Button::new(egui::RichText::new(profile.label().to_uppercase()).monospace().size(12.0).color(color))).clicked() {
                             self.profile = profile;
                         }
                     }
@@ -477,7 +481,7 @@ fn hud_panel(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
             ui.horizontal(|ui| {
                 let (mark, _) = ui.allocate_exact_size(Vec2::new(4.0, 12.0), egui::Sense::hover());
                 ui.painter().rect_filled(mark, egui::CornerRadius::ZERO, GREEN);
-                ui.label(egui::RichText::new(title).monospace().size(11.0).strong().color(GREEN));
+                ui.label(egui::RichText::new(title).monospace().size(14.0).strong().color(GREEN));
             });
             ui.add_space(4.0);
             body(ui);
@@ -486,15 +490,15 @@ fn hud_panel(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
 
 fn stat_row(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(label).monospace().size(10.0).color(MUTED));
+        ui.label(egui::RichText::new(label).monospace().size(13.0).color(MUTED));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(egui::RichText::new(value).monospace().size(12.0).strong().color(color));
+            ui.label(egui::RichText::new(value).monospace().size(16.0).strong().color(color));
         });
     });
 }
 
 fn meter_bar(ui: &mut egui::Ui, value: f32, max: f32, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), egui::Sense::hover());
     ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, GRID);
     let width = rect.width() * (value / max.max(0.001)).clamp(0.0, 1.0);
     let lit = Rect::from_min_size(rect.min, Vec2::new(width, rect.height()));
@@ -503,7 +507,7 @@ fn meter_bar(ui: &mut egui::Ui, value: f32, max: f32, color: Color32) {
 }
 
 fn graph_line(ui: &mut egui::Ui, values: &VecDeque<f32>, max: f32, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.0), egui::Sense::hover());
     ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, BG);
     for i in 1..4 {
         let y = rect.top() + rect.height() * i as f32 / 4.0;
@@ -521,10 +525,10 @@ fn graph_line(ui: &mut egui::Ui, values: &VecDeque<f32>, max: f32, color: Color3
 fn gpu_panel(ui: &mut egui::Ui, metrics: &Metrics, history: &VecDeque<f32>) {
     hud_panel(ui, "GPU // RADEON RX 9070 XT", |ui| {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(format!("{:.0}", metrics.gpu_util)).monospace().size(34.0).strong().color(GREEN));
-            ui.label(egui::RichText::new("%").monospace().size(16.0).color(GREEN));
+            ui.label(egui::RichText::new(format!("{:.0}", metrics.gpu_util)).monospace().size(42.0).strong().color(GREEN));
+            ui.label(egui::RichText::new("%").monospace().size(20.0).color(GREEN));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new("CORE LOAD").monospace().size(9.0).color(MUTED));
+                ui.label(egui::RichText::new("CORE LOAD").monospace().size(12.0).color(MUTED));
             });
         });
         meter_bar(ui, metrics.gpu_util, 100.0, GREEN);
@@ -592,8 +596,8 @@ fn main() -> eframe::Result<()> {
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Boom-Box Command Center")
-            .with_inner_size([720.0, 860.0])
-            .with_min_inner_size([540.0, 680.0]),
+            .with_inner_size([620.0, 880.0])
+            .with_min_inner_size([480.0, 680.0]),
         ..Default::default()
     };
     if let Some(monitor) = smallest {
