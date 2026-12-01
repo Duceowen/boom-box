@@ -384,6 +384,7 @@ fn parse_guid(text: &str) -> Result<GUID, String> {
 }
 
 /// Ensure an endpoint is unmuted and at 100% volume. Used for the silent/park sink.
+#[allow(dead_code)]
 pub fn ensure_endpoint_unmuted_100(device_id: &str) -> Result<(), String> {
     unsafe {
         use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;

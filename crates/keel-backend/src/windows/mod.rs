@@ -85,6 +85,9 @@ pub struct Session {
 
 impl Session {
     pub fn start(config: &Config) -> Result<Self, String> {
+        // Undo damage from a previous instance that was killed instead of
+        // closed. This is what makes an app "lose its sound" after Boom-Box exits.
+        restore_stale_state();
         let shared = Arc::new(Shared {
             dsp: Mutex::new(DspParams::from_config(config)),
             pins: Mutex::new(config.pins.clone()),
@@ -313,6 +316,17 @@ impl Drop for Session {
         if let Some(thread) = self.control_thread.take() {
             let _ = thread.join();
         }
+        // Belt and braces: restore anything still on the pending list, then
+        // clear it so a clean exit leaves no stale state for the next launch.
+        let pending = RESTORE_PIDS
+            .lock()
+            .map(|list| list.clone())
+            .unwrap_or_default();
+        for pid in pending {
+            let _ = policy::set_session_mute(pid, false);
+            let _ = policy::set_process_render_device(pid, None);
+        }
+        clear_restore_state();
         log::info!("audio engine stopped");
     }
 }
@@ -336,6 +350,87 @@ fn store_nonempty(slot: &Mutex<String>, value: &str) {
     store_if(slot, value);
 }
 
+/// PIDs whose raw Windows session we muted. Windows persists render-session
+/// mute across restarts, so if Boom-Box is killed these apps can be left silent
+/// forever. The list is written to disk and replayed on the next launch.
+static RESTORE_PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+fn restore_path() -> std::path::PathBuf {
+    boombox_config::state_dir().join("restore.txt")
+}
+
+fn persist_restore_pids() {
+    let text = RESTORE_PIDS
+        .lock()
+        .map(|list| {
+            list.iter()
+                .map(|pid| pid.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    let _ = std::fs::write(restore_path(), text);
+}
+
+fn remember_restore_pid(pid: u32) {
+    if let Ok(mut list) = RESTORE_PIDS.lock() {
+        if !list.contains(&pid) {
+            list.push(pid);
+            drop(list);
+            persist_restore_pids();
+        }
+    }
+}
+
+fn forget_restore_pid(pid: u32) {
+    if let Ok(mut list) = RESTORE_PIDS.lock() {
+        let before = list.len();
+        list.retain(|entry| *entry != pid);
+        if list.len() != before {
+            drop(list);
+            persist_restore_pids();
+        }
+    }
+}
+
+/// Undo any mute or device override left behind by a previous Boom-Box process
+/// that did not shut down cleanly.
+fn restore_stale_state() {
+    // The mute APIs use COM. This runs before either audio thread has
+    // initialized it, so do that here or every restore fails with 0x800401F0.
+    let com = wasapi::initialize_mta();
+    if com.is_err() {
+        log::warn!("could not initialize COM for restore: {com:?}");
+    }
+    let path = restore_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let pids: Vec<u32> = text
+        .lines()
+        .filter_map(|line| line.trim().parse::<u32>().ok())
+        .collect();
+    for pid in &pids {
+        match policy::set_session_mute(*pid, false) {
+            Ok(_) => log::info!("restored stale mute for pid {pid}"),
+            Err(err) if err.contains("0x80070057") => {}
+            Err(err) => log::warn!("could not restore stale mute for pid {pid}: {err}"),
+        }
+        let _ = policy::set_process_render_device(*pid, None);
+    }
+    let _ = std::fs::remove_file(&path);
+    if let Ok(mut list) = RESTORE_PIDS.lock() {
+        list.clear();
+    }
+}
+
+fn clear_restore_state() {
+    if let Ok(mut list) = RESTORE_PIDS.lock() {
+        list.clear();
+    }
+    let _ = std::fs::remove_file(restore_path());
+}
+
 pub fn set_start_on_login(enabled: bool) -> Result<(), String> {
     use winreg::enums::*;
     use winreg::RegKey;
@@ -355,25 +450,22 @@ pub fn set_start_on_login(enabled: bool) -> Result<(), String> {
 
 #[derive(Clone, PartialEq)]
 struct HostState {
-    cleared_mutes: bool,
-    parked_on: String,
+    /// True when we have successfully muted the app's raw Windows session.
+    /// Process-loopback capture still sees the audio, so this suppresses the
+    /// raw path without moving the app to a silent device.
+    muted: bool,
     last_note: String,
-    desired_park: String,
     desired_silence: bool,
     next_policy_attempt: Instant,
-    bypass_direct: bool,
 }
 
 impl Default for HostState {
     fn default() -> Self {
         Self {
-            cleared_mutes: false,
-            parked_on: String::new(),
+            muted: false,
             last_note: String::new(),
-            desired_park: String::new(),
             desired_silence: false,
             next_policy_attempt: Instant::now(),
-            bypass_direct: false,
         }
     }
 }
@@ -401,7 +493,9 @@ struct MicIn {
     device: String,
 }
 
-const RENDER_TARGET_MS: u32 = 15;
+// Small render chunks keep the whole capture -> mix -> render path responsive.
+// WASAPI clamps this up to the device period when the hardware needs more.
+const RENDER_TARGET_MS: u32 = 8;
 
 fn render_target_frames(buffer_frames: u32, period_frames: u32, target_ms: u32) -> u32 {
     let desired = target_ms.saturating_mul(48); // 48 kHz: 48 frames/ms
@@ -838,7 +932,7 @@ fn engine(
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
                 let prev = LAST.load(Ordering::Relaxed);
                 if now.saturating_sub(prev) >= 5 && LAST.compare_exchange(prev, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-                    log::warn!("capture not processed_enabled pid={} ch={} parked_on='{}'", pid, capture.channel, capture.host.parked_on);
+                    log::warn!("capture not processed_enabled pid={} ch={} muted={}", pid, capture.channel, capture.host.muted);
                 }
                 continue;
             }
@@ -1195,8 +1289,10 @@ fn engine(
         }
     }
 
+    // Restore directly here. Handing these to the control thread at shutdown
+    // races with that thread exiting, which left apps muted/parked.
     for (pid, capture) in captures.drain() {
-        let _ = retired_tx.send(Retired::Capture(pid, capture));
+        stop_capture(pid, capture);
     }
     if let Some(open) = mic_in.take() {
         let _ = retired_tx.send(Retired::Mic(open));
@@ -1208,16 +1304,21 @@ fn stop_capture(pid: u32, mut capture: Capture) {
     if let Some(thread) = capture.thread.take() {
         let _ = thread.join();
     }
-    // Put the program back the way we found it. A crash still leaves the
-    // move in place until the user changes it; a normal exit does not.
-    if !capture.host.parked_on.is_empty() {
-        match policy::set_process_render_device(pid, None) {
-            Ok(()) => log::info!("cleared the output override for pid {pid}"),
-            // 0x80070057: the process has already exited. Nothing to clear.
-            Err(err) if err.contains("0x80070057") => {}
-            Err(err) => log::warn!("could not clear the output override for pid {pid}: {err}"),
-        }
+    // Always restore the app, even if we never finished muting it. Session
+    // mute survives a restart on Windows, so leaving it set is how an app
+    // ends up with no sound after Boom-Box closes.
+    match policy::set_session_mute(pid, false) {
+        Ok(_) => log::info!("unmuted restored app pid {pid}"),
+        Err(err) if err.contains("0x80070057") => {}
+        Err(err) => log::warn!("could not unmute pid {pid}: {err}"),
     }
+    // Also clear any old-style silent-sink override from earlier versions.
+    match policy::set_process_render_device(pid, None) {
+        Ok(()) => log::info!("cleared the output override for pid {pid}"),
+        Err(err) if err.contains("0x80070057") => {}
+        Err(err) => log::warn!("could not clear the output override for pid {pid}: {err}"),
+    }
+    forget_restore_pid(pid);
 }
 
 fn stop_mic(mut open: MicIn) {
@@ -1256,96 +1357,52 @@ fn note_once(host: &mut HostState, message: String) {
     }
 }
 
-fn apply_host(pid: u32, members: &[u32], host: &mut HostState, silence: bool, park: &str) {
+/// Suppress an app's raw playback by muting its Windows audio session.
+///
+/// Process-loopback capture taps the app's stream before the session mute, so
+/// Boom-Box still receives the audio while the user only hears the processed mix.
+/// This replaces the old "move the app to a silent sink" trick, which was both
+/// fragile and left apps with no sound when Boom-Box failed to clean up.
+///
+/// Returns true when the raw path is reliably muted.
+fn apply_host(pid: u32, members: &[u32], host: &mut HostState, silence: bool) -> bool {
     let now = Instant::now();
-    if host.bypass_direct {
-        // Keep direct playback; only re-evaluate if silence/park config changed significantly.
-        if !silence || park.is_empty() {
-            host.bypass_direct = false;
-        } else {
-            host.desired_park = park.to_string();
-            host.desired_silence = silence;
-            return;
-        }
-    }
-    if host.desired_park != park || host.desired_silence != silence {
-        host.desired_park = park.to_string();
+    if host.desired_silence != silence {
         host.desired_silence = silence;
         host.next_policy_attempt = now;
-        host.bypass_direct = false;
     }
     if now < host.next_policy_attempt {
-        return;
+        return host.muted;
     }
-    let mut failed = false;
     let targets: &[u32] = if members.is_empty() { std::slice::from_ref(&pid) } else { members };
-    if park.is_empty() {
-        if !host.parked_on.is_empty() {
-            let mut all_ok = true;
-            for &member in targets {
-                match policy::set_process_render_device(member, None) {
-                    Ok(()) => {}
-                    Err(err) => {
-                        if err.contains("0x80070057") {
-                        } else {
-                            all_ok = false;
-                            failed = true;
-                            note_once(host, format!("could not clear output override for pid {member}: {err}"));
-                        }
-                    }
+    let mut changed_any = false;
+    let mut failed = false;
+    for &member in targets {
+        match policy::set_session_mute(member, silence) {
+            Ok(_) => {
+                changed_any = true;
+                if silence {
+                    remember_restore_pid(member);
                 }
             }
-            if all_ok {
-                host.parked_on.clear();
-                host.last_note.clear();
+            // Process already exited. Nothing left to restore.
+            Err(err) if err.contains("0x80070057") => {}
+            Err(err) => {
+                failed = true;
+                note_once(host, format!("could not set mute for pid {member}: {err}"));
             }
-        }
-    } else {
-        let mut all_ok = true;
-        for &member in targets {
-            match policy::set_process_render_device(member, Some(park)) {
-                Ok(()) => {}
-                Err(err) => {
-                    if err.contains("0x80070057") {
-                    } else {
-                        all_ok = false;
-                        failed = true;
-                        note_once(host, format!("could not move pid {member}: {err}"));
-                    }
-                }
-            }
-        }
-        if all_ok {
-            host.parked_on = park.to_string();
-            host.last_note.clear();
         }
     }
-    if !host.cleared_mutes {
-        let mut cleared_any = false;
-        let mut clear_failed = false;
-        for &member in targets {
-            match policy::set_session_mute(member, false) {
-                Ok(count) if count > 0 => { cleared_any = true; }
-                Ok(_) => {}
-                Err(err) => {
-                    if !err.contains("0x80070057") {
-                        clear_failed = true;
-                        failed = true;
-                        note_once(host, format!("could not clear stale app mute for pid {member}: {err}"));
-                    }
-                }
-            }
-        }
-        if cleared_any || !clear_failed {
-            host.cleared_mutes = true;
-            if !clear_failed { host.last_note.clear(); }
-        }
+    if changed_any || !failed {
+        host.muted = silence;
+        host.last_note.clear();
     }
     host.next_policy_attempt = if failed {
         now + Duration::from_secs(1)
     } else {
         now + Duration::from_millis(750)
     };
+    host.muted
 }
 
 fn control_thread(
@@ -1537,30 +1594,9 @@ fn scan_captures(
     }
     note_new_sessions(seen_sessions, &sessions, &wanted);
     let mut live = Vec::new();
-    let mut park = lock_string(&shared.park_device);
-    let headphones = lock_string(&shared.playback_id);
-    let available: HashSet<String> = shared
-        .outputs
-        .lock()
-        .map(|devices| devices.iter().map(|device| device.name.clone()).collect())
-        .unwrap_or_default();
-    let mut silence = shared.silence_apps.load(Ordering::Relaxed);
-    if !park.is_empty() && (!available.contains(&park) || park == headphones) {
-        log::warn!("silent sink is unavailable or equals headphones; raw-only mode prevents echo");
-        park.clear();
-        silence = false;
-        if let Ok(mut warning) = shared.warning.lock() {
-            *warning = Some(
-                "Select a Silent sink different from Headphones. Boom-Box is using raw-only mode to prevent echo."
-                    .into(),
-            );
-        }
-    }
-    if !silence {
-        park.clear();
-    }
-    if silence && !park.is_empty() {
-        let _ = policy::ensure_endpoint_unmuted_100(&park);
+    let silence = shared.silence_apps.load(Ordering::Relaxed);
+    if let Ok(mut warning) = shared.warning.lock() {
+        warning.take();
     }
 
     for app in &playing {
@@ -1607,7 +1643,6 @@ fn scan_captures(
             .or_else(|| previous.map(|spec| spec.binary.clone()))
             .unwrap_or_default();
         let capture_enabled = true;
-        let park_this = if silence { park.as_str() } else { "" };
         let app_root = {
             let mut cur = pid;
             let mut seen = std::collections::HashSet::new();
@@ -1621,7 +1656,11 @@ fn scan_captures(
         };
         let members = process_tree_members(app_root, &parents);
         let mut host = previous.map(|spec| spec.host.clone()).unwrap_or_default();
-        apply_host(pid, &members, &mut host, silence, park_this);
+        let muted = apply_host(pid, &members, &mut host, silence);
+        // Only play the captured audio when the raw path is actually suppressed.
+        // Otherwise the app would be heard twice: once directly and once through
+        // the mix, which is the phasey echo this routing used to produce.
+        let processed_enabled = silence && muted;
         specs.push(CaptureSpec {
             pid,
             channel,
@@ -1629,69 +1668,23 @@ fn scan_captures(
             label,
             binary,
             capture_enabled,
-            processed_enabled: false,
+            processed_enabled,
             include_tree,
             host,
         });
     }
-    let verified = list_sessions();
     log_firefox_sessions(&sessions);
-    for spec in &mut specs {
-        if !silence || park.is_empty() {
-            continue;
-        }
-        let members = process_tree_members(spec.pid, &parents);
-        let (suppressed, active_non_park) = raw_path_suppressed_detail(&members, &park, &verified);
-        if spec.capture_enabled && spec.host.parked_on == park {
-            spec.processed_enabled = suppressed;
-        }
-        if active_non_park {
-            if spec.host.bypass_direct {
-                spec.capture_enabled = false;
-                spec.processed_enabled = false;
-                continue;
-            }
-            // App is actively playing on a non-park device; capturing would double-audio,
-            // and forcing it is unreliable. Fall back to direct playback on headphones.
-            log::warn!(
-                "bypassing capture for pid {} ({}) - active session on non-park device; routing to headphones for direct playback",
-                spec.pid, spec.label
-            );
-            let target = if headphones.is_empty() { None } else { Some(headphones.as_str()) };
-            for &member in &members {
-                let _ = policy::set_process_render_device(member, target);
-                let _ = policy::set_session_mute(member, false);
-            }
-            spec.host.parked_on.clear();
-            spec.host.bypass_direct = true;
-            spec.capture_enabled = false;
-            spec.processed_enabled = false;
-        }
-    }
     CaptureScan {
         wanted: specs,
         live,
     }
 }
 
-fn raw_path_suppressed_detail(members: &[u32], park: &str, sessions: &[SessionHit]) -> (bool, bool) {
-    let mut on_park = false;
-    let mut active_non_park = false;
-    for member in members {
-        for session in sessions.iter().filter(|session| session.pid == *member) {
-            if session.device_id == park {
-                on_park = true;
-            } else if session.active {
-                active_non_park = true;
-            }
-        }
-    }
-    (on_park && !active_non_park, active_non_park)
-}
-
 fn start_capture(spec: CaptureSpec) -> Capture {
     let (mut producer, consumer) = RingBuffer::<f32>::new(16_384);
-    let prefill = vec![0.0f32; 4_096 * 2];
+    // Only enough silence to prime the clock buffer (2 ms). The old 4096-frame
+    // prefill put ~85 ms of dead air in front of every newly opened app.
+    let prefill = vec![0.0f32; 96 * 2];
     let _ = producer.push_entire_slice(&prefill);
     let stop = Arc::new(AtomicBool::new(true));
     let discontinuity = Arc::new(AtomicBool::new(false));
@@ -1991,6 +1984,7 @@ struct SessionHit {
     match_key: String,
     label: String,
     binary: String,
+    #[allow(dead_code)]
     active: bool,
     state: u32,
     peak: f32,
@@ -2775,30 +2769,4 @@ mod tests {
         assert!((headphones[1] - 0.6).abs() < 1.0e-6);
     }
 
-    #[test]
-    fn raw_and_processed_paths_are_never_both_enabled() {
-        let members = [10, 11];
-        let session = |pid: u32, device_id: &str| SessionHit {
-            pid,
-            instance: String::new(),
-            device_id: device_id.into(),
-            device: String::new(),
-            display: String::new(),
-            match_key: String::new(),
-            label: String::new(),
-            binary: String::new(),
-            active: true,
-            state: 1,
-            peak: 0.0,
-        };
-        let park = "sink";
-        assert!(raw_path_suppressed_detail(&members, park, &[session(10, park)]).0);
-        assert!(!raw_path_suppressed_detail(
-            &members,
-            park,
-            &[session(10, park), session(11, "headphones")]
-        )
-        .0);
-        assert!(!raw_path_suppressed_detail(&members, park, &[session(10, "headphones")]).0);
-    }
 }
