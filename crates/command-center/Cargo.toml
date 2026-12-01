@@ -1,0 +1,17 @@
+[package]
+name = "command-center"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Boom-Box Command Center dashboard."
+
+[[bin]]
+name = "boombox-command-center"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+egui = "0.33"
+serde = { workspace = true }
+serde_json = { workspace = true }

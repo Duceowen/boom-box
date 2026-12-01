@@ -8,6 +8,7 @@ Get-Process -Name 'boom-box*' -ErrorAction SilentlyContinue | Stop-Process -Forc
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 Remove-ItemProperty -Path $runKey -Name 'Boom-Box' -ErrorAction SilentlyContinue
 Remove-ItemProperty -Path $runKey -Name 'Boom-Box' -ErrorAction SilentlyContinue
+Remove-ItemProperty -Path $runKey -Name 'Boom-BoxCommandCenter' -ErrorAction SilentlyContinue
 
 $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Boom-Box'
 Remove-Item -LiteralPath $startMenu -Recurse -Force -ErrorAction SilentlyContinue
