@@ -1110,10 +1110,9 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
     fn apply_device_defaults(&mut self) {
         if self.defaults_applied || self.snap.outputs.is_empty() { return; }
         self.prefer_game_headphones();
-        if self.config.windows_park_device.is_empty() && !self.config.sink_chosen {
-            let cable = self.snap.outputs.iter().any(|d| boombox_backend::looks_like_user_cable(&d.description) || boombox_backend::looks_like_user_cable(&d.name));
-            if !cable { let pairs: Vec<(&str,&str)> = self.snap.outputs.iter().map(|d| (d.name.as_str(), d.description.as_str())).collect(); let avoid = [self.config.output_device.as_str()]; if let Some(id) = boombox_backend::suggest_silent_sink(&pairs, &avoid) { self.config.windows_park_device = id.to_string(); } }
-        }
+        // Never auto-select a silent sink. That legacy path mutes apps and
+        // made browser/game audio disappear when process loopback supplied
+        // silence. The person must choose a sink explicitly now.
         self.defaults_applied = true; self.push();
     }
 
