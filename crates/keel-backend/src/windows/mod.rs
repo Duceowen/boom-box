@@ -1388,8 +1388,10 @@ fn engine(
                 log::info!("gain-audit no_active_input master={:.3} final_out_peak={:.4}", control.dsp.master, out_peak);
             }
             log::info!(
-                "render-metrics buf={buf_frames} target={tgt_frames} pad_pre={pad_pre_min}..{m_pad_pre_max} pad_post={pad_post_min}..{m_pad_post_max} write={write_min}..{m_write_max} wake_max_ms={:.2} timeouts={m_timeouts} frames={m_frames_total} cap_q={cap_q_min}..{cap_q_max} cap_u={cap_underruns} cap_d={cap_drops} mic_q={mic_q} mic_u={mic_underruns} mic_d={mic_drops} mic_in={held_in:.4} mic_out={held_mic:.4} side={held_side:.4}{cap_detail}",
+                "render-metrics buf={buf_frames} target={tgt_frames} pad_pre={pad_pre_min}..{m_pad_pre_max} pad_post={pad_post_min}..{m_pad_post_max} write={write_min}..{m_write_max} wake_max_ms={:.2} timeouts={m_timeouts} frames={m_frames_total} cap_q={cap_q_min}..{cap_q_max} cap_u={cap_underruns} cap_d={cap_drops} mic_q={mic_q} mic_u={mic_underruns} mic_d={mic_drops} mic_in={held_in:.4} mic_out={held_mic:.4} side={held_side:.4} aec_lag={} aec_frozen={}{cap_detail}",
                 m_wake_max_us as f64 / 1000.0,
+                ambient_aec.lag(),
+                ambient_aec.is_frozen(),
             );
             metrics_last = Instant::now();
             m_pad_pre_min = u32::MAX;
