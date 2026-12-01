@@ -12,6 +12,7 @@
 
 mod biquad;
 mod dynamics;
+mod echo;
 mod eq;
 mod speaker;
 mod suppressor;
@@ -19,6 +20,7 @@ mod voice;
 
 pub use biquad::{Biquad, FilterKind};
 pub use dynamics::{AutoLeveler, Compressor, CompressorParams, Gate, GateParams};
+pub use echo::AcousticEchoCanceller;
 pub use eq::{EqBand, EqSettings, StereoEq, MAX_BANDS};
 pub use speaker::TargetVoiceGate;
 pub use suppressor::{bin_gain, Suppressor, SuppressorParams};

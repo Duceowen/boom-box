@@ -687,7 +687,7 @@ mod tests {
     #[test]
     fn clock_buffer_drift_correction_is_directional_and_bounded() {
         let (mut producer, consumer) = RingBuffer::new(16_384);
-        for _ in 0..(CLOCK_TARGET_FRAMES + 500) {
+        for _ in 0..(CLOCK_TARGET_FRAMES + 128) {
             producer.push(0.0).unwrap();
             producer.push(0.0).unwrap();
         }

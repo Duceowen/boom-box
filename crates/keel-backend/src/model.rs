@@ -65,7 +65,7 @@ pub struct HostOptions {
     /// Play the cleaned microphone into the headphones. Off, because that is an echo.
     pub monitor_mic: bool,
     pub sidetone_volume: f32,
-    /// Raw sidetone is independent of voice cleanup. Cleaned monitors the
+    /// Raw is diagnostic, Ambient cancels headset echo, Cleaned monitors the
     /// processed microphone feed that other apps hear.
     pub sidetone_source: SidetoneSource,
     /// Device the sidetone plays into. Empty, or the same as the playback device,

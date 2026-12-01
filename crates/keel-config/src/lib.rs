@@ -59,8 +59,12 @@ pub enum RouteTarget {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SidetoneSource {
+    /// Diagnostic only: no echo cancellation.
     #[default]
     Raw,
+    /// Ambient awareness with acoustic echo cancellation and gentle filtering.
+    Ambient,
+    /// The processed microphone feed that other apps hear.
     Cleaned,
 }
 

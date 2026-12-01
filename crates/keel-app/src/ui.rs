@@ -425,7 +425,8 @@ impl Boom-BoxApp {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Sidetone source");
                         let mut source = self.config.sidetone_source;
-                        if ui.selectable_value(&mut source, SidetoneSource::Raw, "Raw (always-on)").clicked() { self.config.sidetone_source = source; self.push(); }
+                        if ui.selectable_value(&mut source, SidetoneSource::Raw, "Raw (diagnostic)").clicked() { self.config.sidetone_source = source; self.push(); }
+                        if ui.selectable_value(&mut source, SidetoneSource::Ambient, "Ambient (echo-cancelled)").clicked() { self.config.sidetone_source = source; self.push(); }
                         if ui.selectable_value(&mut source, SidetoneSource::Cleaned, "Cleaned (Discord feed)").clicked() { self.config.sidetone_source = source; self.push(); }
                     });
                 }
