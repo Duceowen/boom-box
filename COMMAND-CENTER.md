@@ -45,12 +45,14 @@ The dashboard reads HWiNFO shared memory when available.
 
 To enable it:
 
-1. Open HWiNFO64.
-2. Open Options.
-3. Enable **Shared Memory Support**.
-4. Leave HWiNFO running in Sensors-only mode.
+1. Open HWiNFO64 and click **Settings**.
+2. On the **General / User Interface** tab, enable **Shared Memory Support** and **Show Sensors on Startup**.
+3. Click **OK**.
+4. On the HWiNFO welcome screen, choose **Sensors-only** and click **Start**.
 
-If HWiNFO shared memory is off, the dashboard still shows CPU/GPU/RAM/disk/network, and the Hardware panel shows `HWINFO // NOT RUNNING`.
+HWiNFO needs to stay running in the background. The free version turns Shared Memory Support off after 12 hours; restart HWiNFO to turn it back on (HWiNFO Pro does not have this limit).
+
+If HWiNFO shared memory is off, the dashboard still shows CPU/GPU/RAM/disk/network, but all temperature, power, clock, and fan fields read `0`, and the Hardware panel shows `HWINFO // NOT RUNNING`.
 
 ## Notes
 
