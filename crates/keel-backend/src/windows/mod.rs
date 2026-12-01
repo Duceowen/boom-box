@@ -1924,7 +1924,7 @@ fn open_render(device_id: &str) -> Result<RenderOutput, String> {
     let format = WaveFormat::new(32, 32, SampleType::Float, 48_000, 2, None);
     let mode = StreamMode::EventsShared {
         autoconvert: true,
-        buffer_duration_hns: 300_000,
+        buffer_duration_hns: 100_000,
     };
     client
         .initialize_client(&format, Direction::Render, mode, None)

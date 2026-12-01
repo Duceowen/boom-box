@@ -48,9 +48,9 @@ pub struct CaptureCandidate {
 
 // Keep only a small clock buffer. 4096 frames at 48 kHz was ~85 ms of
 // deliberate buffering, which is plainly audible as lag and echo when gaming.
-// 512 frames is ~10.7 ms; the drift controller below still absorbs small clock
+// 256 frames is ~5.3 ms; the drift controller below still absorbs small clock
 // differences between the capture and render devices.
-const CLOCK_TARGET_FRAMES: usize = 512;
+const CLOCK_TARGET_FRAMES: usize = 256;
 const CLOCK_HIGH_WATER_FRAMES: usize = CLOCK_TARGET_FRAMES * 2;
 const CLOCK_TAIL_FRAMES: u32 = 480;
 const CLOCK_REPRIME_FRAMES: usize = 96;
