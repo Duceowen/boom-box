@@ -24,7 +24,7 @@ use crate::theme::{self, Colors, Form, Motion, Theme};
 use crate::update::{self, Release};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum NavPage { Mixer, Eq, Routing, Settings }
+enum NavPage { Mixer, Eq, Routing, Settings, Diagnostics }
 
 pub struct Boom-BoxApp {
     config: Config,
@@ -288,7 +288,7 @@ impl Boom-BoxApp {
                 }
             }
             ui.add_space(22.0);
-            let navs = [(NavPage::Mixer, 0usize), (NavPage::Eq, 1), (NavPage::Routing, 2), (NavPage::Settings, 3)];
+            let navs = [(NavPage::Mixer, 0usize), (NavPage::Eq, 1), (NavPage::Routing, 2), (NavPage::Settings, 3), (NavPage::Diagnostics, 4)];
             for (page, kind) in navs {
                 let selected = self.nav == page;
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(48.0, 40.0), Sense::click());
@@ -370,6 +370,7 @@ impl Boom-BoxApp {
             NavPage::Eq => self.eq_page(ui, colors),
             NavPage::Routing => self.routing_page(ui, colors),
             NavPage::Settings => self.settings_page(ui, colors),
+            NavPage::Diagnostics => self.diagnostics_page(ui, colors),
         }
     }
 
@@ -736,6 +737,47 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
         Frame::new().fill(colors.bg_elevated).corner_radius(CornerRadius::same(8)).inner_margin(10.0).show(ui, |ui| {
             ui.horizontal(|ui| { ui.label(RichText::new(self.t(key)).strong().color(color)); ui.with_layout(Layout::right_to_left(Align::Center), |ui| { self.channel_output(ui, index); }); });
             self.channel_apps(ui, colors, index, color);
+        });
+    }
+
+    fn diagnostics_page(&mut self, ui: &mut Ui, colors: &Colors) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.label(RichText::new("Audio Diagnostics").size(20.0).strong().color(colors.text));
+            ui.label(RichText::new("Live dBFS levels. Peak hold decays in the audio engine.").size(12.0).color(colors.text_muted));
+            ui.add_space(10.0);
+
+            Frame::new().fill(colors.bg_elevated).corner_radius(CornerRadius::same(12)).inner_margin(14.0).show(ui, |ui| {
+                ui.label(RichText::new("Microphone / Sidetone").strong().color(colors.mic));
+                db_meter(ui, "Raw mic", self.snap.mic_in_rms, self.snap.mic_in_peak, colors.mic, colors);
+                db_meter(ui, "Headset reference", self.snap.aec_ref_rms, self.snap.aec_ref_peak, colors.accent, colors);
+                db_meter(ui, "AEC residual", self.snap.aec_residual_rms, self.snap.aec_residual_peak, colors.ok, colors);
+                db_meter(ui, "Sidetone", self.snap.sidetone_rms, self.snap.sidetone_peak, colors.mic, colors);
+                db_meter(ui, "Cleaned mic", self.snap.mic_rms, self.snap.mic_peak, colors.warning, colors);
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!(
+                    "AEC lag: {} samples · {:.1} ms · {}",
+                    self.snap.aec_lag,
+                    self.snap.aec_lag as f32 / 48.0,
+                    if self.snap.aec_frozen { "frozen (near-field/no reference)" } else { "adapting" }
+                )).size(12.0).color(colors.text_muted));
+            });
+
+            ui.add_space(10.0);
+            Frame::new().fill(colors.bg_elevated).corner_radius(CornerRadius::same(12)).inner_margin(14.0).show(ui, |ui| {
+                ui.label(RichText::new("Channels").strong().color(colors.text));
+                for (index, name) in ["Game", "Chat", "Media", "Aux"].iter().enumerate() {
+                    let input = self.snap.channel_in_peaks[index];
+                    let post = self.snap.channel_post_peaks[index];
+                    db_meter(ui, &format!("{name} input"), input, input, colors.accent, colors);
+                    db_meter(ui, &format!("{name} post"), post, post, colors.ok, colors);
+                }
+            });
+
+            ui.add_space(10.0);
+            Frame::new().fill(colors.bg_elevated).corner_radius(CornerRadius::same(12)).inner_margin(14.0).show(ui, |ui| {
+                ui.label(RichText::new("Output").strong().color(colors.text));
+                db_meter(ui, "Headphones", self.snap.headphone_peak, self.snap.headphone_peak, colors.danger, colors);
+            });
         });
     }
 
@@ -1226,6 +1268,11 @@ fn draw_nav_icon(p: &egui::Painter, c: Pos2, kind: usize, color: Color32) {
             p.line_segment([Pos2::new(c.x-3.5,c.y-3.0), Pos2::new(c.x+4.5,c.y-0.5)], s);
             p.line_segment([Pos2::new(c.x-3.5,c.y+4.0), Pos2::new(c.x+4.5,c.y+0.5)], s);
         }
+        4 => { // diagnostics
+            p.line_segment([Pos2::new(c.x-8.0,c.y+6.0), Pos2::new(c.x-2.0,c.y-1.0)], s);
+            p.line_segment([Pos2::new(c.x-2.0,c.y-1.0), Pos2::new(c.x+2.0,c.y+3.0)], s);
+            p.line_segment([Pos2::new(c.x+2.0,c.y+3.0), Pos2::new(c.x+8.0,c.y-6.0)], Stroke::new(2.0_f32, color));
+        }
         _ => { // settings
             p.circle_stroke(c, 3.5, s);
             for i in 0..6 { let a=(i as f32)*std::f32::consts::TAU/6.0; let p1=Pos2::new(c.x+a.cos()*5.5,c.y+a.sin()*5.5); let p2=Pos2::new(c.x+a.cos()*8.0,c.y+a.sin()*8.0); p.line_segment([p1,p2], Stroke::new(2.0_f32,color)); }
@@ -1406,6 +1453,39 @@ fn dedupe_apps(apps: Vec<boombox_engine::LiveApp>) -> Vec<boombox_engine::LiveAp
 fn banner(ui: &mut Ui, color: Color32, text: &str) {
     Frame::new().fill(color.gamma_multiply(0.12)).corner_radius(CornerRadius::same(6)).inner_margin(6.0).show(ui, |ui| {
         ui.label(RichText::new(text).size(12.0).color(color));
+    });
+}
+
+fn format_dbfs(linear: f32) -> String {
+    if linear <= 1.0e-6 {
+        "-inf".into()
+    } else {
+        format!("{:.1}", 20.0 * linear.log10())
+    }
+}
+
+fn db_norm(linear: f32) -> f32 {
+    if linear <= 1.0e-6 {
+        return 0.0;
+    }
+    ((20.0 * linear.log10() + 60.0) / 60.0).clamp(0.0, 1.0)
+}
+
+fn db_meter(ui: &mut Ui, label: &str, rms: f32, peak: f32, color: Color32, colors: &Colors) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(11.0).color(colors.text_muted));
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(220.0, 12.0), Sense::hover());
+        ui.painter().rect_filled(rect, CornerRadius::same(2), colors.bg);
+        let rms_width = rect.width() * db_norm(rms);
+        let rms_rect = Rect::from_min_size(rect.min, Vec2::new(rms_width, rect.height()));
+        let meter_color = if peak > 0.99 { colors.danger } else if peak > 0.89 { colors.warning } else { color };
+        ui.painter().rect_filled(rms_rect, CornerRadius::same(2), meter_color);
+        let peak_x = rect.left() + rect.width() * db_norm(peak);
+        ui.painter().line_segment(
+            [Pos2::new(peak_x, rect.top()), Pos2::new(peak_x, rect.bottom())],
+            Stroke::new(2.0_f32, colors.text),
+        );
+        ui.label(RichText::new(format!("{} dBFS", format_dbfs(peak))).size(11.0).monospace().color(colors.text));
     });
 }
 

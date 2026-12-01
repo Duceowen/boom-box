@@ -72,9 +72,20 @@ struct Shared {
     output_epoch: AtomicU64,
     control_epoch: AtomicU64,
     channel_peak: [AtomicU32; 4],
+    channel_in_peak: [AtomicU32; 4],
+    channel_post_peak: [AtomicU32; 4],
     mic_peak: AtomicU32,
+    mic_rms: AtomicU32,
     mic_in_peak: AtomicU32,
+    mic_in_rms: AtomicU32,
     sidetone_peak: AtomicU32,
+    sidetone_rms: AtomicU32,
+    aec_ref_peak: AtomicU32,
+    aec_ref_rms: AtomicU32,
+    aec_residual_peak: AtomicU32,
+    aec_residual_rms: AtomicU32,
+    aec_lag: AtomicU32,
+    aec_frozen: AtomicBool,
     headphone_peak: AtomicU32,
     status: Mutex<String>,
     target_status: Mutex<String>,
@@ -130,9 +141,20 @@ impl Session {
             output_epoch: AtomicU64::new(1),
             control_epoch: AtomicU64::new(1),
             channel_peak: std::array::from_fn(|_| AtomicU32::new(0)),
+            channel_in_peak: std::array::from_fn(|_| AtomicU32::new(0)),
+            channel_post_peak: std::array::from_fn(|_| AtomicU32::new(0)),
             mic_peak: AtomicU32::new(0),
+            mic_rms: AtomicU32::new(0),
             mic_in_peak: AtomicU32::new(0),
+            mic_in_rms: AtomicU32::new(0),
             sidetone_peak: AtomicU32::new(0),
+            sidetone_rms: AtomicU32::new(0),
+            aec_ref_peak: AtomicU32::new(0),
+            aec_ref_rms: AtomicU32::new(0),
+            aec_residual_peak: AtomicU32::new(0),
+            aec_residual_rms: AtomicU32::new(0),
+            aec_lag: AtomicU32::new(0),
+            aec_frozen: AtomicBool::new(false),
             headphone_peak: AtomicU32::new(0),
             status: Mutex::new("Starting the user-mode mixer…".into()),
             target_status: Mutex::new(String::new()),
@@ -198,9 +220,24 @@ impl Session {
             channel_peaks: std::array::from_fn(|index| {
                 load_f32(self.shared.channel_peak[index].load(Ordering::Relaxed))
             }),
+            channel_in_peaks: std::array::from_fn(|i| {
+                load_f32(self.shared.channel_in_peak[i].load(Ordering::Relaxed))
+            }),
+            channel_post_peaks: std::array::from_fn(|i| {
+                load_f32(self.shared.channel_post_peak[i].load(Ordering::Relaxed))
+            }),
             mic_peak: load_f32(self.shared.mic_peak.load(Ordering::Relaxed)),
+            mic_rms: load_f32(self.shared.mic_rms.load(Ordering::Relaxed)),
             mic_in_peak: load_f32(self.shared.mic_in_peak.load(Ordering::Relaxed)),
+            mic_in_rms: load_f32(self.shared.mic_in_rms.load(Ordering::Relaxed)),
             sidetone_peak: load_f32(self.shared.sidetone_peak.load(Ordering::Relaxed)),
+            sidetone_rms: load_f32(self.shared.sidetone_rms.load(Ordering::Relaxed)),
+            aec_ref_peak: load_f32(self.shared.aec_ref_peak.load(Ordering::Relaxed)),
+            aec_ref_rms: load_f32(self.shared.aec_ref_rms.load(Ordering::Relaxed)),
+            aec_residual_peak: load_f32(self.shared.aec_residual_peak.load(Ordering::Relaxed)),
+            aec_residual_rms: load_f32(self.shared.aec_residual_rms.load(Ordering::Relaxed)),
+            aec_lag: self.shared.aec_lag.load(Ordering::Relaxed),
+            aec_frozen: self.shared.aec_frozen.load(Ordering::Relaxed),
             headphone_peak: load_f32(self.shared.headphone_peak.load(Ordering::Relaxed)),
             status: self
                 .shared
@@ -633,6 +670,7 @@ struct AudioBuffers {
     /// Headphone output loopback, used as the echo-cancellation reference.
     echo_ref: Vec<f32>,
     /// Mono microphone residual after echo cancellation.
+    aec_residual: Vec<f32>,
     sidetone_input: Vec<f32>,
     sidetone: Vec<f32>,
     headphone_bytes: Vec<u8>,
@@ -652,6 +690,7 @@ impl AudioBuffers {
             mic_out: vec![0.0; block],
             mic_raw: vec![0.0; block],
             echo_ref: vec![0.0; block],
+            aec_residual: vec![0.0; block],
             sidetone_input: vec![0.0; block],
             sidetone: vec![0.0; block],
             headphone_bytes: Vec::with_capacity(block * 4),
@@ -672,6 +711,7 @@ impl AudioBuffers {
         self.mic_out.resize(samples, 0.0);
         self.mic_raw.resize(samples, 0.0);
         self.echo_ref.resize(samples, 0.0);
+        self.aec_residual.resize(samples, 0.0);
         self.sidetone_input.resize(samples, 0.0);
         self.sidetone.resize(samples, 0.0);
     }
@@ -727,6 +767,10 @@ fn engine(
     let mut held_hp = 0.0f32;
     let mut held_in = 0.0f32;
     let mut held_side = 0.0f32;
+    let mut held_ref = 0.0f32;
+    let mut held_residual = 0.0f32;
+    let mut held_channel_in = [0.0f32; 4];
+    let mut held_channel_post = [0.0f32; 4];
     let mut sidetone_filter = SidetoneFilter::default();
     let mut ambient_hp = Biquad::design(FilterKind::HighPass, 80.0, 0.0, 0.707, 48_000.0);
     let mut ambient_lp = Biquad::design(FilterKind::LowPass, 9_000.0, 0.0, 0.707, 48_000.0);
@@ -1205,6 +1249,7 @@ fn engine(
         let sidetone_id: &str = if own_sidetone { control.sidetone_output.as_str() } else { "" };
         let gain = load_f32(shared.sidetone_volume.load(Ordering::Relaxed));
         buffers.sidetone.fill(0.0);
+        buffers.aec_residual.fill(0.0);
         if raw_sidetone {
             // Optional DC blocker, microphone trim, sidetone gain, and a soft
             // ceiling. No lookahead, gate, model, or target-speaker delay.
@@ -1234,6 +1279,8 @@ fn engine(
                 let mic = 0.5 * (buffers.mic_raw[i] + buffers.mic_raw[i + 1]);
                 let reference = 0.5 * (buffers.echo_ref[i] + buffers.echo_ref[i + 1]);
                 let residual = ambient_aec.process(mic, reference);
+                buffers.aec_residual[i] = residual;
+                buffers.aec_residual[i + 1] = residual;
                 let filtered = ambient_lp.process(ambient_hp.process(residual));
                 let gated = filtered * ambient_gate.gain_for(filtered.abs());
                 buffers.sidetone_input[i] = gated;
@@ -1274,6 +1321,39 @@ fn engine(
         shared
             .sidetone_peak
             .store(store_f32(held_side), Ordering::Relaxed);
+        shared
+            .sidetone_rms
+            .store(store_f32(rms_of(&buffers.sidetone)), Ordering::Relaxed);
+        shared
+            .mic_rms
+            .store(store_f32(rms_of(&buffers.mic_out)), Ordering::Relaxed);
+        held_in = peak_of(&buffers.mic_raw).max(held_in * 0.97);
+        shared
+            .mic_in_peak
+            .store(store_f32(held_in), Ordering::Relaxed);
+        shared
+            .mic_in_rms
+            .store(store_f32(rms_of(&buffers.mic_raw)), Ordering::Relaxed);
+        held_ref = peak_of(&buffers.echo_ref).max(held_ref * 0.97);
+        shared
+            .aec_ref_peak
+            .store(store_f32(held_ref), Ordering::Relaxed);
+        shared
+            .aec_ref_rms
+            .store(store_f32(rms_of(&buffers.echo_ref)), Ordering::Relaxed);
+        held_residual = peak_of(&buffers.aec_residual).max(held_residual * 0.97);
+        shared
+            .aec_residual_peak
+            .store(store_f32(held_residual), Ordering::Relaxed);
+        shared
+            .aec_residual_rms
+            .store(store_f32(rms_of(&buffers.aec_residual)), Ordering::Relaxed);
+        shared
+            .aec_lag
+            .store(ambient_aec.lag() as u32, Ordering::Relaxed);
+        shared
+            .aec_frozen
+            .store(ambient_aec.is_frozen(), Ordering::Relaxed);
         let _ = &buffers.stream;
         write_channel_outputs(
             &mut extras,
@@ -1297,16 +1377,23 @@ fn engine(
         for index in 0..4 {
             held[index] = peaks.channels[index].max(held[index] * 0.97);
             shared.channel_peak[index].store(store_f32(held[index]), Ordering::Relaxed);
+            held_channel_in[index] =
+                peak_of(&buffers.inputs[index]).max(held_channel_in[index] * 0.97);
+            held_channel_post[index] = mixer.channel_out[index]
+                .iter()
+                .take(block)
+                .copied()
+                .map(f32::abs)
+                .fold(0.0f32, f32::max)
+                .max(held_channel_post[index] * 0.97);
+            shared.channel_in_peak[index].store(store_f32(held_channel_in[index]), Ordering::Relaxed);
+            shared.channel_post_peak[index].store(store_f32(held_channel_post[index]), Ordering::Relaxed);
         }
         held_mic = peaks.mic.max(held_mic * 0.97);
         held_hp = peaks.headphones.max(held_hp * 0.97);
-        held_in = peaks.mic_in.max(held_in * 0.97);
         shared
             .mic_peak
             .store(store_f32(held_mic), Ordering::Relaxed);
-        shared
-            .mic_in_peak
-            .store(store_f32(held_in), Ordering::Relaxed);
         shared
             .headphone_peak
             .store(store_f32(held_hp), Ordering::Relaxed);
@@ -2795,6 +2882,18 @@ impl SidetoneFilter {
         }
         limit_samples(output);
     }
+}
+
+fn peak_of(samples: &[f32]) -> f32 {
+    samples.iter().copied().map(f32::abs).fold(0.0, f32::max)
+}
+
+fn rms_of(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    (samples.iter().map(|s| *s as f64 * *s as f64).sum::<f64>() / samples.len() as f64).sqrt()
+        as f32
 }
 
 fn limit_samples(samples: &mut [f32]) {

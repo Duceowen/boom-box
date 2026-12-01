@@ -147,9 +147,20 @@ impl Session {
             channel_peaks: std::array::from_fn(|i| {
                 load_f32(self.shared.channel_peak[i].load(Ordering::Relaxed))
             }),
+            channel_in_peaks: [0.0; 4],
+            channel_post_peaks: [0.0; 4],
             mic_peak: load_f32(self.shared.mic_peak.load(Ordering::Relaxed)),
+            mic_rms: 0.0,
             headphone_peak: load_f32(self.shared.headphone_peak.load(Ordering::Relaxed)),
             mic_in_peak: 0.0,
+            mic_in_rms: 0.0,
+            sidetone_rms: 0.0,
+            aec_ref_peak: 0.0,
+            aec_ref_rms: 0.0,
+            aec_residual_peak: 0.0,
+            aec_residual_rms: 0.0,
+            aec_lag: 0,
+            aec_frozen: false,
             sidetone_peak: 0.0,
             status: self
                 .shared
