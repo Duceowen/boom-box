@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use boombox_config::{match_key_for, Config, Pin, RouteTarget};
+use boombox_config::{match_key_for, Config, Pin, RouteTarget, SidetoneSource};
 use boombox_engine::{devices, BlockPeaks, DspParams, LiveApp, Mixer, BLOCK_FRAMES};
 use rtrb::{Producer, RingBuffer};
 use wasapi::{
@@ -45,6 +45,8 @@ struct Shared {
     make_default: AtomicBool,
     monitor_mic: AtomicBool,
     sidetone_volume: AtomicU32,
+    /// Raw sidetone bypasses every voice-cleaning stage.
+    sidetone_raw: AtomicBool,
     force_ignore_echo: AtomicBool,
     playback_id: Mutex<String>,
     comms_playback_id: Mutex<String>,
@@ -67,6 +69,7 @@ struct Shared {
     channel_peak: [AtomicU32; 4],
     mic_peak: AtomicU32,
     mic_in_peak: AtomicU32,
+    sidetone_peak: AtomicU32,
     headphone_peak: AtomicU32,
     status: Mutex<String>,
     target_status: Mutex<String>,
@@ -96,6 +99,7 @@ impl Session {
             make_default: AtomicBool::new(config.windows_make_default),
             monitor_mic: AtomicBool::new(config.monitor_mic),
             sidetone_volume: AtomicU32::new(store_f32(config.sidetone_volume)),
+            sidetone_raw: AtomicBool::new(config.sidetone_source == SidetoneSource::Raw),
             force_ignore_echo: AtomicBool::new(config.force_ignore_echo),
             playback_id: Mutex::new(config.output_device.clone()),
             comms_playback_id: Mutex::new(String::new()),
@@ -120,6 +124,7 @@ impl Session {
             channel_peak: std::array::from_fn(|_| AtomicU32::new(0)),
             mic_peak: AtomicU32::new(0),
             mic_in_peak: AtomicU32::new(0),
+            sidetone_peak: AtomicU32::new(0),
             headphone_peak: AtomicU32::new(0),
             status: Mutex::new("Starting the user-mode mixer…".into()),
             target_status: Mutex::new(String::new()),
@@ -187,6 +192,7 @@ impl Session {
             }),
             mic_peak: load_f32(self.shared.mic_peak.load(Ordering::Relaxed)),
             mic_in_peak: load_f32(self.shared.mic_in_peak.load(Ordering::Relaxed)),
+            sidetone_peak: load_f32(self.shared.sidetone_peak.load(Ordering::Relaxed)),
             headphone_peak: load_f32(self.shared.headphone_peak.load(Ordering::Relaxed)),
             status: self
                 .shared
@@ -274,6 +280,9 @@ impl Session {
         self.shared
             .sidetone_volume
             .store(store_f32(options.sidetone_volume), Ordering::Relaxed);
+        self.shared
+            .sidetone_raw
+            .store(options.sidetone_source == SidetoneSource::Raw, Ordering::Relaxed);
         self.shared
             .force_ignore_echo
             .store(options.force_ignore_echo, Ordering::Relaxed);
@@ -601,6 +610,8 @@ struct AudioBuffers {
     headphones: Vec<f32>,
     stream: Vec<f32>,
     mic_out: Vec<f32>,
+    /// Untouched microphone samples, reserved for raw sidetone.
+    mic_raw: Vec<f32>,
     sidetone: Vec<f32>,
     headphone_bytes: Vec<u8>,
     mic_bytes: Vec<u8>,
@@ -617,6 +628,7 @@ impl AudioBuffers {
             headphones: vec![0.0; block],
             stream: vec![0.0; block],
             mic_out: vec![0.0; block],
+            mic_raw: vec![0.0; block],
             sidetone: vec![0.0; block],
             headphone_bytes: Vec::with_capacity(block * 4),
             mic_bytes: Vec::with_capacity(block * 4),
@@ -634,6 +646,7 @@ impl AudioBuffers {
         self.headphones.resize(samples, 0.0);
         self.stream.resize(samples, 0.0);
         self.mic_out.resize(samples, 0.0);
+        self.mic_raw.resize(samples, 0.0);
         self.sidetone.resize(samples, 0.0);
     }
 }
@@ -683,6 +696,8 @@ fn engine(
     let mut held_mic = 0.0f32;
     let mut held_hp = 0.0f32;
     let mut held_in = 0.0f32;
+    let mut held_side = 0.0f32;
+    let mut sidetone_filter = SidetoneFilter::default();
     let mut last_app_update = Instant::now();
     let mut target_status = String::new();
     let mut render_write_err = String::new();
@@ -1030,6 +1045,9 @@ fn engine(
                 buffers.mic.fill(0.0);
             }
         }
+        // Keep an untouched copy before the mixer runs. Raw sidetone must not
+        // inherit the gate, model, compressor, EQ, or target-speaker delay.
+        buffers.mic_raw.copy_from_slice(&buffers.mic);
         let params = &control.dsp;
         let channel_outputs = &control.channel_outputs;
         let playback = &control.playback_id;
@@ -1107,14 +1125,44 @@ fn engine(
             }
         }
         let force_ignore_echo = shared.force_ignore_echo.load(Ordering::Relaxed);
-        let monitoring = shared.monitor_mic.load(Ordering::Relaxed) && !force_ignore_echo;
+        let monitoring = shared.monitor_mic.load(Ordering::Relaxed);
+        // Raw is a separate, always-on signal. It deliberately ignores the
+        // voice model, gate, compressor, mic mute, and force_ignore_echo.
+        let raw_sidetone = monitoring && shared.sidetone_raw.load(Ordering::Relaxed);
+        let cleaned_sidetone = monitoring && !raw_sidetone && !force_ignore_echo;
         let own_sidetone = monitoring
             && !control.sidetone_output.is_empty()
             && control.sidetone_output != *playback;
         let sidetone_id: &str = if own_sidetone { control.sidetone_output.as_str() } else { "" };
-        let mic_peak = if monitoring {
+        let gain = load_f32(shared.sidetone_volume.load(Ordering::Relaxed));
+        buffers.sidetone.fill(0.0);
+        if raw_sidetone {
+            // Optional DC blocker, microphone trim, sidetone gain, and a soft
+            // ceiling. No lookahead, gate, model, or target-speaker delay.
+            sidetone_filter.render(
+                &mut buffers.sidetone,
+                &buffers.mic_raw,
+                gain,
+                control.dsp.mic.input_gain,
+                control.dsp.mic.highpass,
+            );
+        } else if cleaned_sidetone {
+            for (dst, src) in buffers.sidetone.iter_mut().zip(&buffers.mic_out) {
+                *dst = *src * gain;
+            }
+            limit_samples(&mut buffers.sidetone);
+        }
+        if monitoring {
+            if own_sidetone {
+                write_extra(&mut extras, sidetone_id, &buffers.sidetone, &mut buffers.channel_bytes);
+            } else {
+                // Gain is already applied above.
+                mix_sidetone(&mut buffers.headphones, &buffers.sidetone, 1.0);
+            }
+        }
+        let side_peak = if monitoring {
             buffers
-                .mic_out
+                .sidetone
                 .iter()
                 .copied()
                 .map(f32::abs)
@@ -1122,19 +1170,10 @@ fn engine(
         } else {
             0.0
         };
-        let gain = load_f32(shared.sidetone_volume.load(Ordering::Relaxed));
-        if own_sidetone {
-            buffers.sidetone.fill(0.0);
-            if mic_peak > 0.0005 {
-                for (dst, src) in buffers.sidetone.iter_mut().zip(&buffers.mic_out) {
-                    *dst = *src * gain;
-                }
-            }
-            limit_samples(&mut buffers.sidetone);
-            write_extra(&mut extras, sidetone_id, &buffers.sidetone, &mut buffers.channel_bytes);
-        } else if monitoring && mic_peak > 0.0005 {
-            mix_sidetone(&mut buffers.headphones, &buffers.mic_out, gain);
-        }
+        held_side = side_peak.max(held_side * 0.97);
+        shared
+            .sidetone_peak
+            .store(store_f32(held_side), Ordering::Relaxed);
         let _ = &buffers.stream;
         write_channel_outputs(
             &mut extras,
@@ -1273,7 +1312,7 @@ fn engine(
                 log::info!("gain-audit no_active_input master={:.3} final_out_peak={:.4}", control.dsp.master, out_peak);
             }
             log::info!(
-                "render-metrics buf={buf_frames} target={tgt_frames} pad_pre={pad_pre_min}..{m_pad_pre_max} pad_post={pad_post_min}..{m_pad_post_max} write={write_min}..{m_write_max} wake_max_ms={:.2} timeouts={m_timeouts} frames={m_frames_total} cap_q={cap_q_min}..{cap_q_max} cap_u={cap_underruns} cap_d={cap_drops} mic_q={mic_q} mic_u={mic_underruns} mic_d={mic_drops} mic_in={held_in:.4} mic_out={held_mic:.4}{cap_detail}",
+                "render-metrics buf={buf_frames} target={tgt_frames} pad_pre={pad_pre_min}..{m_pad_pre_max} pad_post={pad_post_min}..{m_pad_post_max} write={write_min}..{m_write_max} wake_max_ms={:.2} timeouts={m_timeouts} frames={m_frames_total} cap_q={cap_q_min}..{cap_q_max} cap_u={cap_underruns} cap_d={cap_drops} mic_q={mic_q} mic_u={mic_underruns} mic_d={mic_drops} mic_in={held_in:.4} mic_out={held_mic:.4} side={held_side:.4}{cap_detail}",
                 m_wake_max_us as f64 / 1000.0,
             );
             metrics_last = Instant::now();
@@ -2513,6 +2552,36 @@ fn mix_sidetone(headphones: &mut [f32], mic_out: &[f32], gain: f32) {
     }
 }
 
+/// Tiny fixed-cost filter for raw sidetone. It never looks ahead and never
+/// applies a gate, so quiet speech is audible immediately.
+#[derive(Default)]
+struct SidetoneFilter {
+    x: f32,
+    y: f32,
+}
+
+impl SidetoneFilter {
+    fn render(
+        &mut self,
+        output: &mut [f32],
+        mic: &[f32],
+        gain: f32,
+        input_gain: f32,
+        highpass: bool,
+    ) {
+        for (dst, src) in output.iter_mut().zip(mic) {
+            let mut sample = *src * input_gain;
+            if highpass {
+                self.y = 0.97 * (self.y + sample - self.x);
+                self.x = sample;
+                sample = self.y;
+            }
+            *dst = sample * gain;
+        }
+        limit_samples(output);
+    }
+}
+
 fn limit_samples(samples: &mut [f32]) {
     const CEILING: f32 = 0.98;
     for sample in samples {
@@ -2759,6 +2828,40 @@ mod tests {
         assert!((headphones[0] - 0.45).abs() < 1.0e-6);
         assert!((headphones[1] - 0.35).abs() < 1.0e-6);
         assert_eq!(mic_out, [0.5, 0.25]);
+    }
+
+    #[test]
+    fn raw_sidetone_passes_quiet_speech_without_a_gate() {
+        let mic = vec![0.01f32; 512];
+        let mut out = vec![0.0f32; mic.len()];
+        let mut filter = SidetoneFilter::default();
+        filter.render(&mut out, &mic, 1.0, 1.0, false);
+        let peak = out.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+        assert!((peak - 0.01).abs() < 1.0e-6, "quiet sidetone was gated: {peak}");
+    }
+
+    #[test]
+    fn raw_sidetone_has_no_model_lookahead() {
+        let mic = vec![0.25f32; 64];
+        let mut out = vec![0.0f32; mic.len()];
+        let mut filter = SidetoneFilter::default();
+        filter.render(&mut out, &mic, 1.0, 1.0, false);
+        assert!(out[0] > 0.2, "first sample was delayed: {}", out[0]);
+    }
+
+    #[test]
+    fn raw_sidetone_highpass_keeps_a_low_tone_but_removes_dc() {
+        let mic: Vec<f32> = (0..512)
+            .map(|i| 0.3 + 0.1 * ((i as f32 * 0.1).sin()))
+            .collect();
+        let mut out = vec![0.0f32; mic.len()];
+        let mut filter = SidetoneFilter::default();
+        filter.render(&mut out, &mic, 1.0, 1.0, true);
+        let tail = &out[256..];
+        let mean = tail.iter().sum::<f32>() / tail.len() as f32;
+        let ac = tail.iter().fold(0.0f32, |p, s| p.max((*s - mean).abs()));
+        assert!(mean.abs() < 0.05, "DC remained in sidetone: {mean}");
+        assert!(ac > 0.01, "highpass removed the tone: {ac}");
     }
 
     #[test]

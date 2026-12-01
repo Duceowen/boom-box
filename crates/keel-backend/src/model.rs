@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Boom-Box contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use boombox_config::SidetoneSource;
 use boombox_engine::LiveApp;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,6 +19,8 @@ pub struct Snapshot {
     pub mic_peak: f32,
     /// Microphone level before the voice model, for the input meter.
     pub mic_in_peak: f32,
+    /// Level of the signal currently feeding the headset sidetone.
+    pub sidetone_peak: f32,
     pub headphone_peak: f32,
     pub status: String,
     pub target_status: String,
@@ -39,6 +42,7 @@ impl Default for Snapshot {
             channel_peaks: [0.0; 4],
             mic_peak: 0.0,
             mic_in_peak: 0.0,
+            sidetone_peak: 0.0,
             headphone_peak: 0.0,
             status: String::new(),
             target_status: String::new(),
@@ -61,6 +65,9 @@ pub struct HostOptions {
     /// Play the cleaned microphone into the headphones. Off, because that is an echo.
     pub monitor_mic: bool,
     pub sidetone_volume: f32,
+    /// Raw sidetone is independent of voice cleanup. Cleaned monitors the
+    /// processed microphone feed that other apps hear.
+    pub sidetone_source: SidetoneSource,
     /// Device the sidetone plays into. Empty, or the same as the playback device,
     /// mixes the sidetone into the headphones instead.
     pub sidetone_output: String,
@@ -88,6 +95,7 @@ impl Default for HostOptions {
             make_default: false,
             monitor_mic: false,
             sidetone_volume: 0.0,
+            sidetone_source: SidetoneSource::Raw,
             sidetone_output: String::new(),
             force_ignore_echo: false,
             playback_id: String::new(),

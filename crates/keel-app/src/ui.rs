@@ -15,7 +15,7 @@ use eframe::egui::{
     Ui, Vec2,
 };
 use boombox_backend::{Session, Snapshot};
-use boombox_config::{Config, RouteTarget};
+use boombox_config::{Config, RouteTarget, SidetoneSource};
 use boombox_dsp::{response_db, FilterKind, MicType, VoiceMode, SAMPLE_RATE};
 use boombox_engine::DspParams;
 
@@ -108,6 +108,7 @@ impl Boom-BoxApp {
                 make_default: self.config.windows_make_default,
                 monitor_mic: self.config.monitor_mic,
                 sidetone_volume: self.config.sidetone_volume,
+                sidetone_source: self.config.sidetone_source,
                 force_ignore_echo: self.config.force_ignore_echo,
                 playback_id: self.config.output_device.clone(),
                 comms_playback_id: voice_output_id(&self.snap.outputs, &self.config.output_device),
@@ -422,6 +423,12 @@ impl Boom-BoxApp {
                     let mut monitor = self.config.monitor_mic;
                     if ui.checkbox(&mut monitor, self.t("mic.monitor")).on_hover_text(self.t("mic.monitor.hint")).changed() { self.config.monitor_mic = monitor; self.push(); }
                     ui.horizontal(|ui| { ui.label(self.t("mic.sidetone")).on_hover_text(self.t("mic.sidetone.hint")); let mut side = self.config.sidetone_volume; if ui.add(Slider::new(&mut side, 0.0..=1.0)).on_hover_text(self.t("mic.sidetone.hint")).changed() { self.config.sidetone_volume = side; self.push(); } });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Sidetone source");
+                        let mut source = self.config.sidetone_source;
+                        if ui.selectable_value(&mut source, SidetoneSource::Raw, "Raw (always-on)").clicked() { self.config.sidetone_source = source; self.push(); }
+                        if ui.selectable_value(&mut source, SidetoneSource::Cleaned, "Cleaned (Discord feed)").clicked() { self.config.sidetone_source = source; self.push(); }
+                    });
                 }
             });
             if ch_index.is_none() {

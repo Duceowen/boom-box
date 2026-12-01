@@ -51,6 +51,19 @@ pub enum RouteTarget {
     Direct,
 }
 
+/// Where the headset sidetone comes from.
+///
+/// Raw is the default: a clean copy of the microphone that never sees the
+/// voice model, gate, compressor, or target-speaker processing. Cleaned is
+/// kept for people who deliberately want to monitor the Discord feed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidetoneSource {
+    #[default]
+    Raw,
+    Cleaned,
+}
+
 impl RouteTarget {
     pub const CHANNELS: [RouteTarget; 4] = [
         RouteTarget::Game,
@@ -230,6 +243,9 @@ pub struct Config {
     pub monitor_mic: bool,
     #[serde(default)]
     pub sidetone_volume: f32,
+    /// Raw sidetone is always-on and independent of voice cleanup.
+    #[serde(default)]
+    pub sidetone_source: SidetoneSource,
     #[serde(default)]
     pub saved_console: String,
     #[serde(default)]
@@ -300,6 +316,7 @@ impl Default for Config {
             windows_make_default: true,
             monitor_mic: false,
             sidetone_volume: 0.0,
+            sidetone_source: SidetoneSource::Raw,
             saved_console: String::new(),
             saved_multimedia: String::new(),
             saved_comms_playback: String::new(),

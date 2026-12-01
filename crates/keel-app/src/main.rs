@@ -14,23 +14,26 @@ mod ui;
 
 use std::io::{self, Write};
 
+use boombox_config::Config;
 use ui::Boom-BoxApp;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let help = args.iter().any(|arg| arg == "--help" || arg == "-h");
     let console = args.iter().any(|arg| arg == "--console");
-    if console || help {
+    let headless = args.iter().any(|arg| arg == "--headless");
+    if console || help || headless {
         open_debug_console();
     }
     if help {
         let text = "\
 Boom-Box — local audio channels
 
-Usage: boombox [--background] [--console]
+Usage: Boom-Box [--background] [--console] [--headless]
 
 --background   Start without asking for attention (used by login autostart)
 --console      Open a console and show the log there as well as in the log file
+--headless     Run the audio engine without the window; press Enter to stop
 --help         Show this text";
         println!("{text}");
         #[cfg(windows)]
@@ -45,6 +48,28 @@ Usage: boombox [--background] [--console]
             return Ok(());
         }
     };
+
+    if headless {
+        let config = match Config::load_or_default(&boombox_config::config_path()) {
+            Ok(config) => config,
+            Err(err) => {
+                log::error!("settings file: {err}");
+                Config::default()
+            }
+        };
+        match boombox_backend::Session::start(&config) {
+            Ok(session) => {
+                log::info!("headless audio engine running; press Enter to stop");
+                let mut line = String::new();
+                let _ = io::stdin().read_line(&mut line);
+                drop(session);
+                log::info!("headless audio engine stopped");
+            }
+            Err(err) => log::error!("headless audio engine failed: {err}"),
+        }
+        return Ok(());
+    }
+
     let background = args.iter().any(|arg| arg == "--background");
     let icon = app_icon();
     let options = eframe::NativeOptions {

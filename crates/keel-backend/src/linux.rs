@@ -150,6 +150,7 @@ impl Session {
             mic_peak: load_f32(self.shared.mic_peak.load(Ordering::Relaxed)),
             headphone_peak: load_f32(self.shared.headphone_peak.load(Ordering::Relaxed)),
             mic_in_peak: 0.0,
+            sidetone_peak: 0.0,
             status: self
                 .shared
                 .status

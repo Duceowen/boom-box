@@ -133,7 +133,7 @@
   "mic.target.clear": "Forget profile",
   "mic.target.hint": "Speak normally for three seconds to enroll. Your voice profile stays on this computer.",
   "mic.sidetone": "Sidetone",
-  "mic.sidetone.hint": "Hear your cleaned microphone in the headphones. This does not change the microphone or headphone levels.",
+  "mic.sidetone.hint": "Hear your microphone in the headphones. Raw mode is always-on and skips voice cleanup; Cleaned mode monitors the processed Discord feed.",
   "mic.input_gain": "Mic gain",
   "mic.input_gain.hint": "Boosts a quiet microphone before cleaning and before sidetone. Raise it until your voice is clear, then stop. Raising it too far also raises background noise.",
   "mic.gate": "Gate",
