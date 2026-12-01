@@ -68,6 +68,8 @@ pub struct HostOptions {
     /// Raw is diagnostic, Ambient cancels headset echo, Cleaned monitors the
     /// processed microphone feed that other apps hear.
     pub sidetone_source: SidetoneSource,
+    pub ambient_threshold_db: f32,
+    pub ambient_range_db: f32,
     /// Device the sidetone plays into. Empty, or the same as the playback device,
     /// mixes the sidetone into the headphones instead.
     pub sidetone_output: String,
@@ -96,6 +98,8 @@ impl Default for HostOptions {
             monitor_mic: false,
             sidetone_volume: 0.0,
             sidetone_source: SidetoneSource::Raw,
+            ambient_threshold_db: -42.0,
+            ambient_range_db: -18.0,
             sidetone_output: String::new(),
             force_ignore_echo: false,
             playback_id: String::new(),

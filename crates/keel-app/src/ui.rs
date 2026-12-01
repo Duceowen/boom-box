@@ -21,6 +21,7 @@ use boombox_engine::DspParams;
 
 use crate::i18n::I18n;
 use crate::theme::{self, Colors, Form, Motion, Theme};
+use crate::update::{self, Release};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NavPage { Mixer, Eq, Routing, Settings }
@@ -31,6 +32,9 @@ pub struct Boom-BoxApp {
     session: Option<Session>,
     boot_rx: Option<Receiver<Result<Session, String>>>,
     games_rx: Option<Receiver<Vec<String>>>,
+    update_rx: Option<Receiver<Result<Release, String>>>,
+    update_status: String,
+    update_release: Option<Release>,
     error: Option<String>,
     snap: Snapshot,
     preview: [bool; 4],
@@ -81,6 +85,7 @@ impl Boom-BoxApp {
         let tray = init_tray(ctx.egui_ctx.clone());
         let app = Self {
             config, path, session: None, boot_rx: Some(rx), games_rx: Some(games_rx), error: None,
+            update_rx: None, update_status: String::new(), update_release: None,
             snap: Snapshot::default(), preview: [false; 4], themes, i18n,
             eq: None, band: 0, dirty: None, egg_clicks: 0, egg_until: None,
             levels: [0.0; 6], wizard_step: 0, defaults_applied: false, tray,
@@ -109,6 +114,8 @@ impl Boom-BoxApp {
                 monitor_mic: self.config.monitor_mic,
                 sidetone_volume: self.config.sidetone_volume,
                 sidetone_source: self.config.sidetone_source,
+                ambient_threshold_db: self.config.ambient_threshold_db,
+                ambient_range_db: self.config.ambient_range_db,
                 force_ignore_echo: self.config.force_ignore_echo,
                 playback_id: self.config.output_device.clone(),
                 comms_playback_id: voice_output_id(&self.snap.outputs, &self.config.output_device),
@@ -162,6 +169,31 @@ impl Boom-BoxApp {
         }
     }
 
+    fn poll_update(&mut self) {
+        let Some(rx) = &self.update_rx else { return; };
+        match rx.try_recv() {
+            Ok(Ok(release)) => {
+                let current = env!("CARGO_PKG_VERSION");
+                self.update_status = if update::is_newer(&release.version, current) {
+                    format!("Update available: {} (installed {})", release.version, current)
+                } else {
+                    format!("Up to date ({})", current)
+                };
+                self.update_release = Some(release);
+                self.update_rx = None;
+            }
+            Ok(Err(err)) => {
+                self.update_status = format!("Update check failed: {err}");
+                self.update_rx = None;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.update_status = "Update check stopped".into();
+                self.update_rx = None;
+            }
+        }
+    }
+
     /// The game scan runs on a worker thread. When it answers, remember the
     /// keys so a game can be pinned by name and so routing can recognise one
     /// that is also on a background list.
@@ -192,6 +224,7 @@ impl Drop for Boom-BoxApp {
 impl eframe::App for Boom-BoxApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_boot();
+        self.poll_update();
         self.poll_tray(ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.config.minimize_on_close && !self.allow_close {
@@ -429,6 +462,18 @@ impl Boom-BoxApp {
                         if ui.selectable_value(&mut source, SidetoneSource::Ambient, "Ambient (echo-cancelled)").clicked() { self.config.sidetone_source = source; self.push(); }
                         if ui.selectable_value(&mut source, SidetoneSource::Cleaned, "Cleaned (Discord feed)").clicked() { self.config.sidetone_source = source; self.push(); }
                     });
+                    if self.config.sidetone_source == SidetoneSource::Ambient {
+                        ui.horizontal(|ui| {
+                            ui.label("Bubble tightness");
+                            let mut threshold = self.config.ambient_threshold_db;
+                            if ui.add(Slider::new(&mut threshold, -70.0..=-10.0).text("dB")).on_hover_text("Higher rejects more of the room").changed() { self.config.ambient_threshold_db = threshold; self.push(); }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Far attenuation");
+                            let mut range = self.config.ambient_range_db;
+                            if ui.add(Slider::new(&mut range, -40.0..=0.0).text("dB")).changed() { self.config.ambient_range_db = range; self.push(); }
+                        });
+                    }
                 }
             });
             if ch_index.is_none() {
@@ -905,6 +950,26 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
             let mut allow_over = self.config.allow_volume_over_100; if ui.checkbox(&mut allow_over, self.t("volume.over100")).changed() { self.config.allow_volume_over_100 = allow_over; if !allow_over { self.config.master_volume = self.config.master_volume.min(1.0); self.config.mic.volume = self.config.mic.volume.min(1.0); for c in &mut self.config.channels { c.volume = c.volume.min(1.0); } } self.push(); }
             let mut login = self.config.start_on_login; if ui.checkbox(&mut login, self.t("login")).changed() { match boombox_backend::set_start_on_login(login) { Ok(()) => { self.config.start_on_login = login; self.push(); } Err(err) => self.error = Some(err), } }
             let mut minimize = self.config.minimize_on_close; if ui.checkbox(&mut minimize, self.t("settings.close_to_tray")).changed() { self.config.minimize_on_close = minimize; self.push(); }
+            ui.add_space(6.0);
+            ui.label(RichText::new("Updates").size(13.0).strong().color(colors.text_muted));
+            if self.update_rx.is_none() && ui.button("Check for updates").clicked() {
+                let (tx, rx) = mpsc::channel();
+                self.update_rx = Some(rx);
+                self.update_status = "Checking GitHub…".into();
+                self.update_release = None;
+                thread::spawn(move || { let _ = tx.send(update::check_latest()); });
+            }
+            if !self.update_status.is_empty() { ui.label(&self.update_status); }
+            if let Some(release) = self.update_release.clone() {
+                ui.horizontal(|ui| {
+                    if ui.button(format!("Download {}", release.download_name)).clicked() {
+                        if let Err(err) = update::open_url(&release.download_url) { self.error = Some(err); }
+                    }
+                    if ui.button("Release notes").clicked() {
+                        if let Err(err) = update::open_url(&release.page_url) { self.error = Some(err); }
+                    }
+                });
+            }
             #[cfg(windows)] self.windows_options(ui, colors);
             ui.horizontal(|ui| { ui.label(self.t("theme")); let mut id = self.config.theme_id.clone(); let themes = self.themes.clone(); egui::ComboBox::from_id_salt("theme").selected_text(self.t(&theme::by_id(&themes, &id).name_key)).show_ui(ui, |ui| { for theme in &themes { ui.selectable_value(&mut id, theme.id.clone(), self.t(&theme.name_key)); } }); if id != self.config.theme_id { self.config.theme_id = id; self.egg_clicks = 0; self.push(); } });
             ui.horizontal(|ui| { ui.label(self.t("language")); let mut locale = self.config.locale.clone(); let locales = self.i18n.locales(); let current = if locale.is_empty() { format!("{} Â· {}", self.t("language.system"), self.i18n.language_name(self.i18n.locale())) } else { self.i18n.language_name(&locale) }; egui::ComboBox::from_id_salt("language").selected_text(current).show_ui(ui, |ui| { ui.selectable_value(&mut locale, String::new(), self.t("language.system")); for id in &locales { ui.selectable_value(&mut locale, id.clone(), self.i18n.language_name(id)); } }); if locale != self.config.locale { self.config.locale = locale; if self.config.locale.is_empty() { self.i18n.set_locale(""); } else { self.i18n.set_locale(&self.config.locale); } self.push(); } });

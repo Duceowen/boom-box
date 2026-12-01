@@ -135,6 +135,14 @@ fn default_windows_make_default() -> bool {
     true
 }
 
+fn default_ambient_threshold() -> f32 {
+    -42.0
+}
+
+fn default_ambient_range() -> f32 {
+    -18.0
+}
+
 /// Cleanup applied to audio you hear (far end), before EQ and fader.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -285,6 +293,12 @@ pub struct Config {
     /// Raw sidetone is always-on and independent of voice cleanup.
     #[serde(default)]
     pub sidetone_source: SidetoneSource,
+    /// Ambient near-field gate. Higher threshold means a tighter bubble.
+    #[serde(default = "default_ambient_threshold")]
+    pub ambient_threshold_db: f32,
+    /// How much distant sound is attenuated below the threshold.
+    #[serde(default = "default_ambient_range")]
+    pub ambient_range_db: f32,
     #[serde(default)]
     pub saved_console: String,
     #[serde(default)]
@@ -356,6 +370,8 @@ impl Default for Config {
             monitor_mic: false,
             sidetone_volume: 0.0,
             sidetone_source: SidetoneSource::Raw,
+            ambient_threshold_db: default_ambient_threshold(),
+            ambient_range_db: default_ambient_range(),
             saved_console: String::new(),
             saved_multimedia: String::new(),
             saved_comms_playback: String::new(),
@@ -395,6 +411,8 @@ impl Config {
         self.master_volume = self.master_volume.clamp(0.0, max_volume);
         self.balance = self.balance.clamp(-1.0, 1.0);
         self.sidetone_volume = self.sidetone_volume.clamp(0.0, 1.0);
+        self.ambient_threshold_db = self.ambient_threshold_db.clamp(-70.0, -10.0);
+        self.ambient_range_db = self.ambient_range_db.clamp(-40.0, 0.0);
         for (index, channel) in self.channels.iter_mut().enumerate() {
             channel.volume = channel.volume.clamp(0.0, max_volume);
             channel.output_device = channel.output_device.trim().to_string();

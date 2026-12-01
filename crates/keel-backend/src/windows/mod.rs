@@ -23,7 +23,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use boombox_config::{match_key_for, Config, Pin, RouteTarget, SidetoneSource};
-use boombox_dsp::{AcousticEchoCanceller, Biquad, FilterKind};
+use boombox_dsp::{AcousticEchoCanceller, Biquad, FilterKind, Gate, GateParams};
 use boombox_engine::{devices, BlockPeaks, DspParams, LiveApp, Mixer, BLOCK_FRAMES};
 use rtrb::{Producer, RingBuffer};
 use wasapi::{
@@ -50,6 +50,8 @@ struct Shared {
     sidetone_raw: AtomicBool,
     /// Ambient sidetone cancels headset bleed before monitoring.
     sidetone_ambient: AtomicBool,
+    ambient_threshold: AtomicU32,
+    ambient_range: AtomicU32,
     force_ignore_echo: AtomicBool,
     playback_id: Mutex<String>,
     comms_playback_id: Mutex<String>,
@@ -104,6 +106,8 @@ impl Session {
             sidetone_volume: AtomicU32::new(store_f32(config.sidetone_volume)),
             sidetone_raw: AtomicBool::new(config.sidetone_source == SidetoneSource::Raw),
             sidetone_ambient: AtomicBool::new(config.sidetone_source == SidetoneSource::Ambient),
+            ambient_threshold: AtomicU32::new(store_f32(config.ambient_threshold_db)),
+            ambient_range: AtomicU32::new(store_f32(config.ambient_range_db)),
             force_ignore_echo: AtomicBool::new(config.force_ignore_echo),
             playback_id: Mutex::new(config.output_device.clone()),
             comms_playback_id: Mutex::new(String::new()),
@@ -291,6 +295,12 @@ impl Session {
             .sidetone_ambient
             .store(options.sidetone_source == SidetoneSource::Ambient, Ordering::Relaxed);
         self.shared
+            .ambient_threshold
+            .store(store_f32(options.ambient_threshold_db), Ordering::Relaxed);
+        self.shared
+            .ambient_range
+            .store(store_f32(options.ambient_range_db), Ordering::Relaxed);
+        self.shared
             .force_ignore_echo
             .store(options.force_ignore_echo, Ordering::Relaxed);
         store_if(&self.shared.mic_cable, &options.mic_cable);
@@ -454,6 +464,7 @@ pub fn set_start_on_login(enabled: bool) -> Result<(), String> {
     let (key, _) = hkcu
         .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run")
         .map_err(|err| err.to_string())?;
+    let _ = key.delete_value("Boom-Box");
     if enabled {
         let exe = std::env::current_exe().map_err(|err| err.to_string())?;
         key.set_value("Boom-Box", &exe.display().to_string())
@@ -719,6 +730,7 @@ fn engine(
     let mut sidetone_filter = SidetoneFilter::default();
     let mut ambient_hp = Biquad::design(FilterKind::HighPass, 80.0, 0.0, 0.707, 48_000.0);
     let mut ambient_lp = Biquad::design(FilterKind::LowPass, 9_000.0, 0.0, 0.707, 48_000.0);
+    let mut ambient_gate = Gate::new(48_000.0);
     let mut last_app_update = Instant::now();
     let mut target_status = String::new();
     let mut render_write_err = String::new();
@@ -1204,16 +1216,28 @@ fn engine(
                 control.dsp.mic.highpass,
             );
         } else if ambient_sidetone {
-            // Remove headset bleed first, then apply gentle ambient shaping.
-            // No gate: typing and room sounds should remain audible.
+            // Remove headset bleed first, then keep only the near-field bubble.
+            // The expander is gentle: distant room noise falls away, close voice
+            // and keyboard sounds still pass.
+            let gate_params = GateParams {
+                enabled: true,
+                threshold_db: load_f32(shared.ambient_threshold.load(Ordering::Relaxed)),
+                range_db: load_f32(shared.ambient_range.load(Ordering::Relaxed)),
+                attack_ms: 2.0,
+                hold_ms: 80.0,
+                release_ms: 250.0,
+                hysteresis_db: 6.0,
+            };
+            ambient_gate.set(&gate_params, 48_000.0);
             for frame in 0..(buffers.sidetone_input.len() / 2) {
                 let i = frame * 2;
                 let mic = 0.5 * (buffers.mic_raw[i] + buffers.mic_raw[i + 1]);
                 let reference = 0.5 * (buffers.echo_ref[i] + buffers.echo_ref[i + 1]);
                 let residual = ambient_aec.process(mic, reference);
                 let filtered = ambient_lp.process(ambient_hp.process(residual));
-                buffers.sidetone_input[i] = filtered;
-                buffers.sidetone_input[i + 1] = filtered;
+                let gated = filtered * ambient_gate.gain_for(filtered.abs());
+                buffers.sidetone_input[i] = gated;
+                buffers.sidetone_input[i + 1] = gated;
             }
             sidetone_filter.render(
                 &mut buffers.sidetone,

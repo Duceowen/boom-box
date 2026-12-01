@@ -11,6 +11,7 @@
 mod i18n;
 mod theme;
 mod ui;
+mod update;
 
 use std::io::{self, Write};
 

@@ -2,6 +2,16 @@
 
 Boom-Box is a normal Windows program. Pinokio is only an optional launcher.
 
+## GitHub installer
+
+Download `Boom-Box-Setup-<version>.zip` from GitHub Releases, unzip it, and
+run `Install Boom-Box.cmd`. The wizard chooses the install folder, optionally
+creates a desktop shortcut, optionally enables Start with Windows, and can
+launch the app when finished. No administrator rights are required.
+
+The installer writes per-user Start Menu shortcuts and can be removed with the
+Uninstall Boom-Box shortcut. Settings and logs are kept on uninstall.
+
 ## Portable folder
 
 Copy these files into one folder:

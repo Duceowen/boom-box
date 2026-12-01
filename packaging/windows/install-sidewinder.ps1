@@ -1,0 +1,144 @@
+#requires -Version 5.1
+Add-Type -AssemblyName System.Windows.Forms
+
+$ErrorActionPreference = 'Stop'
+$source = Split-Path -Parent $MyInvocation.MyCommand.Path
+$defaultDir = Join-Path $env:LOCALAPPDATA 'Programs\Boom-Box'
+
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'Install Boom-Box'
+$form.Size = New-Object System.Drawing.Size(560, 360)
+$form.StartPosition = 'CenterScreen'
+$form.FormBorderStyle = 'FixedDialog'
+$form.MaximizeBox = $false
+
+$label = New-Object System.Windows.Forms.Label
+$label.Text = 'Install folder'
+$label.Location = New-Object System.Drawing.Point(20, 22)
+$label.AutoSize = $true
+$form.Controls.Add($label)
+
+$dirBox = New-Object System.Windows.Forms.TextBox
+$dirBox.Text = $defaultDir
+$dirBox.Location = New-Object System.Drawing.Point(20, 44)
+$dirBox.Size = New-Object System.Drawing.Size(430, 25)
+$form.Controls.Add($dirBox)
+
+$browse = New-Object System.Windows.Forms.Button
+$browse.Text = 'Browse'
+$browse.Location = New-Object System.Drawing.Point(460, 42)
+$browse.Size = New-Object System.Drawing.Size(70, 27)
+$form.Controls.Add($browse)
+
+$desktop = New-Object System.Windows.Forms.CheckBox
+$desktop.Text = 'Create desktop shortcut'
+$desktop.Checked = $false
+$desktop.Location = New-Object System.Drawing.Point(20, 90)
+$desktop.AutoSize = $true
+$form.Controls.Add($desktop)
+
+$startup = New-Object System.Windows.Forms.CheckBox
+$startup.Text = 'Start Boom-Box with Windows'
+$startup.Checked = $false
+$startup.Location = New-Object System.Drawing.Point(20, 120)
+$startup.AutoSize = $true
+$form.Controls.Add($startup)
+
+$launch = New-Object System.Windows.Forms.CheckBox
+$launch.Text = 'Launch after install'
+$launch.Checked = $true
+$launch.Location = New-Object System.Drawing.Point(20, 150)
+$launch.AutoSize = $true
+$form.Controls.Add($launch)
+
+$status = New-Object System.Windows.Forms.Label
+$status.Text = ''
+$status.Location = New-Object System.Drawing.Point(20, 250)
+$status.Size = New-Object System.Drawing.Size(510, 40)
+$form.Controls.Add($status)
+
+$install = New-Object System.Windows.Forms.Button
+$install.Text = 'Install'
+$install.Location = New-Object System.Drawing.Point(20, 200)
+$install.Size = New-Object System.Drawing.Size(120, 32)
+$form.Controls.Add($install)
+
+$cancel = New-Object System.Windows.Forms.Button
+$cancel.Text = 'Cancel'
+$cancel.Location = New-Object System.Drawing.Point(155, 200)
+$cancel.Size = New-Object System.Drawing.Size(120, 32)
+$form.Controls.Add($cancel)
+
+$folderDialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$browse.Add_Click({
+    $folderDialog.SelectedPath = $dirBox.Text
+    if ($folderDialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+        $dirBox.Text = $folderDialog.SelectedPath
+    }
+})
+$cancel.Add_Click({ $form.Close() })
+
+function Get-Boom-BoxExe {
+    param([string]$Root)
+    $preferred = Join-Path $Root 'boom-box.exe'
+    if (Test-Path -LiteralPath $preferred) { return $preferred }
+    Get-ChildItem -LiteralPath $Root -Filter 'boom-box*.exe' -File |
+        Sort-Object Name | Select-Object -First 1 -ExpandProperty FullName
+}
+
+function New-Shortcut {
+    param([string]$Path, [string]$Target, [string]$Arguments, [string]$Icon)
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($Path)
+    $shortcut.TargetPath = $Target
+    $shortcut.Arguments = $Arguments
+    if ($Icon -and (Test-Path -LiteralPath $Icon)) { $shortcut.IconLocation = $Icon }
+    $shortcut.Save()
+}
+
+$install.Add_Click({
+    try {
+        $targetDir = $dirBox.Text.Trim()
+        if (-not $targetDir) { throw 'Choose an install folder.' }
+        $exe = Get-Boom-BoxExe -Root $source
+        if (-not $exe) { throw 'Boom-Box executable was not found in this installer folder.' }
+
+        $status.Text = 'Installing…'
+        $form.Refresh()
+        New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+
+        Get-ChildItem -LiteralPath $source -Force | Where-Object {
+            $_.Name -notmatch '^install-boombox\.ps1$|^Install Boom-Box\.cmd$|^Boom-Box-Setup.*\.zip$'
+        } | Copy-Item -Destination $targetDir -Recurse -Force
+
+        $installedExe = Join-Path $targetDir 'boom-box.exe'
+        if (-not (Test-Path -LiteralPath $installedExe)) {
+            Copy-Item -LiteralPath $exe -Destination $installedExe -Force
+        }
+
+        $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Boom-Box'
+        New-Item -ItemType Directory -Force -Path $startMenu | Out-Null
+        $icon = Join-Path $targetDir 'boombox.ico'
+        New-Shortcut -Path (Join-Path $startMenu 'Boom-Box.lnk') -Target $installedExe -Arguments '' -Icon $icon
+        New-Shortcut -Path (Join-Path $startMenu 'Uninstall Boom-Box.lnk') -Target 'powershell.exe' -Arguments "-NoProfile -ExecutionPolicy Bypass -File `"$targetDir\uninstall-boombox.ps1`"" -Icon ''
+
+        if ($desktop.Checked) {
+            New-Shortcut -Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Boom-Box.lnk') -Target $installedExe -Arguments '' -Icon $icon
+        }
+
+        $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+        if ($startup.Checked) {
+            New-ItemProperty -Path $runKey -Name 'Boom-Box' -Value "`"$installedExe`"" -PropertyType String -Force | Out-Null
+        } else {
+            Remove-ItemProperty -Path $runKey -Name 'Boom-Box' -ErrorAction SilentlyContinue
+        }
+
+        if ($launch.Checked) { Start-Process -FilePath $installedExe }
+        $status.Text = "Installed to $targetDir"
+        $install.Enabled = $false
+    } catch {
+        $status.Text = $_.Exception.Message
+    }
+})
+
+[void]$form.ShowDialog()
