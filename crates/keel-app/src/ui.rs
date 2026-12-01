@@ -112,10 +112,9 @@ impl Boom-BoxApp {
                 force_ignore_echo: self.config.force_ignore_echo,
                 playback_id: self.config.output_device.clone(),
                 comms_playback_id: voice_output_id(&self.snap.outputs, &self.config.output_device),
-                sidetone_output: {
-                    let voice = voice_output_id(&self.snap.outputs, &self.config.output_device);
-                    if voice == self.config.output_device { String::new() } else { voice }
-                },
+                // Mix sidetone into the headphone bus. Opening A50 Voice separately
+                // failed and could steal the device Discord needs for PTT sounds.
+                sidetone_output: String::new(),
                 comms_capture_id: self.config.input_device.clone(),
                 saved_console: self.config.saved_console.clone(),
                 saved_multimedia: self.config.saved_multimedia.clone(),

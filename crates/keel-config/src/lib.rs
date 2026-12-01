@@ -131,6 +131,37 @@ fn default_windows_make_default() -> bool {
     true
 }
 
+/// Cleanup applied to audio you hear (far end), before EQ and fader.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IncomingCleanupConfig {
+    pub enabled: bool,
+    pub highpass: bool,
+    pub lowpass_hz: f32,
+    pub gate: GateParams,
+    pub compressor: CompressorParams,
+}
+
+impl Default for IncomingCleanupConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            highpass: true,
+            lowpass_hz: 14_000.0,
+            gate: GateParams {
+                enabled: true,
+                threshold_db: -52.0,
+                range_db: -18.0,
+                attack_ms: 5.0,
+                hold_ms: 120.0,
+                release_ms: 200.0,
+                hysteresis_db: 8.0,
+            },
+            compressor: CompressorParams::clean(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChannelConfig {
@@ -148,6 +179,9 @@ pub struct ChannelConfig {
     /// Media and Aux: duck a little while somebody is talking on Chat.
     #[serde(default)]
     pub background_mode: bool,
+    /// Optional cleanup for audio coming from other people.
+    #[serde(default)]
+    pub cleanup: IncomingCleanupConfig,
 }
 
 impl Default for ChannelConfig {
@@ -159,6 +193,7 @@ impl Default for ChannelConfig {
             output_device: String::new(),
             auto_level: true,
             background_mode: false,
+            cleanup: IncomingCleanupConfig::default(),
         }
     }
 }

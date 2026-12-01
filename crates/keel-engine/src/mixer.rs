@@ -26,8 +26,8 @@
 
 use boombox_config::Config;
 use boombox_dsp::{
-    db_to_lin, smooth_coeff, AutoLeveler, Compressor, EqSettings, Gate, StereoEq, TargetVoiceGate,
-    VoiceCleaner, VoiceParams, SAMPLE_RATE,
+    db_to_lin, smooth_coeff, AutoLeveler, Biquad, Compressor, EqSettings, FilterKind, Gate,
+    StereoEq, TargetVoiceGate, VoiceCleaner, VoiceParams, SAMPLE_RATE,
 };
 
 /// Frames per processing block. 256 frames at 48 kHz is a little over 5 ms.
@@ -56,6 +56,8 @@ pub struct ChannelDsp {
     pub auto_level: bool,
     /// Media and Aux: duck while Chat is active.
     pub background: bool,
+    /// Far-end cleanup before EQ and fader.
+    pub cleanup: boombox_config::IncomingCleanupConfig,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -109,6 +111,7 @@ impl DspParams {
                 eq: config.channels[index].eq,
                 auto_level: config.channels[index].auto_level,
                 background: config.channels[index].background_mode,
+                cleanup: config.channels[index].cleanup,
             }),
             mic: MicDsp {
                 volume: config.mic.volume.clamp(0.0, max_volume),
@@ -133,8 +136,47 @@ pub struct BlockPeaks {
     pub headphones: f32,
 }
 
+struct IncomingChain {
+    gate: Gate,
+    compressor: Compressor,
+    highpass: Biquad,
+    lowpass: Biquad,
+}
+
+impl IncomingChain {
+    fn new() -> Self {
+        Self {
+            gate: Gate::new(SAMPLE_RATE),
+            compressor: Compressor::new(SAMPLE_RATE),
+            highpass: Biquad::identity(),
+            lowpass: Biquad::identity(),
+        }
+    }
+
+    fn set(&mut self, params: &boombox_config::IncomingCleanupConfig) {
+        self.gate.set(&params.gate, SAMPLE_RATE);
+        self.compressor.set(&params.compressor, SAMPLE_RATE);
+        self.highpass = if params.highpass {
+            Biquad::design(FilterKind::HighPass, 80.0, 0.0, 0.707, SAMPLE_RATE)
+        } else {
+            Biquad::identity()
+        };
+        let low = params.lowpass_hz.clamp(1_000.0, 20_000.0);
+        self.lowpass = Biquad::design(FilterKind::LowPass, low, 0.0, 0.707, SAMPLE_RATE);
+    }
+
+    fn process_pair(&mut self, left: f32, right: f32) -> (f32, f32) {
+        let left = self.highpass.process(self.lowpass.process(left));
+        let right = self.highpass.process(self.lowpass.process(right));
+        let level = left.abs().max(right.abs());
+        let gain = self.gate.gain_for(level) * self.compressor.gain_for(level);
+        (left * gain, right * gain)
+    }
+}
+
 struct ChannelStrip {
     eq: StereoEq,
+    cleanup: IncomingChain,
     hp_gain: f32,
     stream_gain: f32,
     tone_phase: f32,
@@ -212,6 +254,7 @@ impl Mixer {
     pub fn new() -> Self {
         let strip = || ChannelStrip {
             eq: StereoEq::new(SAMPLE_RATE),
+            cleanup: IncomingChain::new(),
             hp_gain: 0.0,
             stream_gain: 0.0,
             tone_phase: 0.0,
@@ -380,15 +423,35 @@ impl Mixer {
             (duck_target - self.duck_gain) * (self.duck_coeff * frames as f32).min(1.0);
 
         for ch in 0..4 {
+            let input = inputs[ch];
+            let cleanup = params.channels[ch].cleanup;
+            if cleanup.enabled {
+                self.strips[ch].cleanup.set(&cleanup);
+                for frame in 0..frames {
+                    let i = frame * 2;
+                    let (left, right) =
+                        self.strips[ch]
+                            .cleanup
+                            .process_pair(input[i], input[i + 1]);
+                    self.scratch[i] = left;
+                    self.scratch[i + 1] = right;
+                }
+            } else {
+                for frame in 0..frames {
+                    let i = frame * 2;
+                    self.scratch[i] = input[i];
+                    self.scratch[i + 1] = input[i + 1];
+                }
+            }
+
             self.strips[ch].eq.set(&params.channels[ch].eq, SAMPLE_RATE);
             self.auto[ch].set_enabled(params.channels[ch].auto_level, SAMPLE_RATE);
             let auto = &mut self.auto[ch];
-            let input = inputs[ch];
             let preview = params.channels[ch].preview;
             for frame in 0..frames {
                 let i = frame * 2;
-                let mut left = input[i];
-                let mut right = input[i + 1];
+                let mut left = self.scratch[i];
+                let mut right = self.scratch[i + 1];
                 // The leveler sits before the preview tone: a test tone should
                 // not teach it that the program is loud.
                 let leveler = auto.gain_for(left.abs().max(right.abs()));
