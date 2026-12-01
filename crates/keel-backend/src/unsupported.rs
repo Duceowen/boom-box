@@ -26,6 +26,11 @@ impl Session {
             headphone_peak: 0.0,
             status: "Unsupported system".into(),
             target_status: String::new(),
+            enroll_active: false,
+            enroll_good: 0,
+            enroll_rejected: 0,
+            enroll_elapsed_ms: 0,
+            enroll_peak: 0.0,
             warning: None,
             mic_in_peak: 0.0,
             mic_in_rms: 0.0,
@@ -49,6 +54,8 @@ impl Session {
     pub fn set_dsp(&self, _params: DspParams) {}
     pub fn set_target_profile(&self, _profile: &[f32]) {}
     pub fn start_target_enrollment(&self) {}
+    pub fn cancel_target_enrollment(&self) {}
+
     pub fn take_target_enrollment(&self) -> Option<Result<Vec<f32>, String>> {
         None
     }

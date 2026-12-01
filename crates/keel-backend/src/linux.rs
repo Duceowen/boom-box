@@ -60,6 +60,7 @@ struct Shared {
     target_status: Mutex<String>,
     target_profile: Mutex<Vec<f32>>,
     target_enroll: AtomicBool,
+    target_enroll_cancel: AtomicBool,
     target_enrollment: Mutex<Option<Result<Vec<f32>, String>>>,
     warning: Mutex<Option<String>>,
 }
@@ -92,6 +93,7 @@ impl Session {
             target_status: Mutex::new(String::new()),
             target_profile: Mutex::new(config.mic.voice_profile.clone()),
             target_enroll: AtomicBool::new(false),
+            target_enroll_cancel: AtomicBool::new(false),
             target_enrollment: Mutex::new(None),
             warning: Mutex::new(None),
         });
@@ -176,6 +178,11 @@ impl Session {
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_default(),
+            enroll_active: false,
+            enroll_good: 0,
+            enroll_rejected: 0,
+            enroll_elapsed_ms: 0,
+            enroll_peak: 0.0,
             warning: self.shared.warning.lock().ok().and_then(|g| g.clone()),
             saved_console: String::new(),
             saved_multimedia: String::new(),
@@ -203,6 +210,14 @@ impl Session {
             *slot = None;
         }
         self.shared.target_enroll.store(true, Ordering::Relaxed);
+    }
+
+    pub fn cancel_target_enrollment(&self) {
+        self.shared.target_enroll.store(false, Ordering::Relaxed);
+        self.shared.target_enroll_cancel.store(true, Ordering::Relaxed);
+        if let Ok(mut slot) = self.shared.target_enrollment.lock() {
+            *slot = None;
+        }
     }
 
     pub fn take_target_enrollment(&self) -> Option<Result<Vec<f32>, String>> {
@@ -1008,6 +1023,9 @@ fn mix_thread(
         if latest_profile != target_profile {
             target_profile = latest_profile;
             mixer.set_target_profile(&target_profile);
+        }
+        if shared.target_enroll_cancel.swap(false, Ordering::Relaxed) {
+            mixer.cancel_target_enrollment();
         }
         if shared.target_enroll.swap(false, Ordering::Relaxed) {
             mixer.start_target_enrollment();

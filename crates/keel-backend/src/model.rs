@@ -37,6 +37,11 @@ pub struct Snapshot {
     pub headphone_peak: f32,
     pub status: String,
     pub target_status: String,
+    pub enroll_active: bool,
+    pub enroll_good: u32,
+    pub enroll_rejected: u32,
+    pub enroll_elapsed_ms: u32,
+    pub enroll_peak: f32,
     pub warning: Option<String>,
     /// Devices Windows was using before Boom-Box changed the defaults. Empty until
     /// that happens.
@@ -72,6 +77,11 @@ impl Default for Snapshot {
             headphone_peak: 0.0,
             status: String::new(),
             target_status: String::new(),
+            enroll_active: false,
+            enroll_good: 0,
+            enroll_rejected: 0,
+            enroll_elapsed_ms: 0,
+            enroll_peak: 0.0,
             warning: None,
             saved_console: String::new(),
             saved_multimedia: String::new(),

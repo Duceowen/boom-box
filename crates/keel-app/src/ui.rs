@@ -26,6 +26,9 @@ use crate::update::{self, Release};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NavPage { Mixer, Eq, Routing, Settings, Diagnostics }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EnrollStage { Intro, Check, Countdown, Recording, Result }
+
 pub struct Boom-BoxApp {
     config: Config,
     path: std::path::PathBuf,
@@ -36,6 +39,10 @@ pub struct Boom-BoxApp {
     update_status: String,
     update_release: Option<Release>,
     meter_floor_db: f32,
+    enroll_open: bool,
+    enroll_stage: EnrollStage,
+    enroll_countdown: Option<Instant>,
+    enroll_error: Option<String>,
     error: Option<String>,
     snap: Snapshot,
     preview: [bool; 4],
@@ -88,6 +95,7 @@ impl Boom-BoxApp {
             config, path, session: None, boot_rx: Some(rx), games_rx: Some(games_rx), error: None,
             update_rx: None, update_status: String::new(), update_release: None,
             meter_floor_db: -60.0,
+            enroll_open: false, enroll_stage: EnrollStage::Intro, enroll_countdown: None, enroll_error: None,
             snap: Snapshot::default(), preview: [false; 4], themes, i18n,
             eq: None, band: 0, dirty: None, egg_clicks: 0, egg_until: None,
             levels: [0.0; 6], wizard_step: 0, defaults_applied: false, tray,
@@ -156,8 +164,17 @@ impl Boom-BoxApp {
         let Some(session) = &self.session else { return; };
         let Some(result) = session.take_target_enrollment() else { return; };
         match result {
-            Ok(profile) => { self.config.mic.voice_profile = profile; self.config.mic.voice.mode = VoiceMode::Target; self.push(); }
-            Err(err) => self.error = Some(err),
+            Ok(profile) => {
+                self.config.mic.voice_profile = profile;
+                self.config.mic.voice.mode = VoiceMode::Target;
+                self.enroll_error = None;
+                self.enroll_stage = EnrollStage::Result;
+                self.push();
+            }
+            Err(err) => {
+                self.enroll_error = Some(err);
+                self.enroll_stage = EnrollStage::Result;
+            }
         }
     }
 
@@ -267,6 +284,7 @@ impl eframe::App for Boom-BoxApp {
         self.wizard(ctx, &colors);
         self.eq_window(ctx, &colors);
         self.add_app_window(ctx, &colors);
+        self.enrollment_window(ctx, &colors);
         self.egg_layer(ctx, &colors);
     }
 }
@@ -946,16 +964,26 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
             if self.config.mic.voice.mode == VoiceMode::Target {
                 ui.horizontal(|ui| {
                     let enrolled = !self.config.mic.voice_profile.is_empty();
-                    if ui.button(self.t("mic.target.enroll")).clicked() {
-                        if let Some(session) = &self.session { session.start_target_enrollment(); }
+                    if ui.button("Enroll my voice (guided)").clicked() && self.session.is_some() {
+                        self.enroll_open = true;
+                        self.enroll_stage = EnrollStage::Intro;
+                        self.enroll_countdown = None;
+                        self.enroll_error = None;
                     }
                     if enrolled && ui.button(self.t("mic.target.clear")).clicked() {
                         self.config.mic.voice_profile.clear();
                         self.push();
                     }
-                    let status = if self.snap.target_status.is_empty() { self.t("mic.target.hint") } else { self.snap.target_status.clone() };
+                    let status = if !enrolled {
+                        "Needs enrollment — guided setup is recommended.".to_string()
+                    } else if self.snap.target_status.is_empty() {
+                        "Voice profile ready.".to_string()
+                    } else {
+                        self.snap.target_status.clone()
+                    };
                     ui.label(RichText::new(status).size(12.0).color(colors.text_muted));
                 });
+                ui.label(RichText::new("My voice keeps only speech matching your enrolled voice. It adds about 0.8 seconds of delay. Your profile stays on this computer.").size(11.0).color(colors.text_muted));
             }
             ui.horizontal(|ui| { ui.label(self.t("mic.strength")); let mut strength = self.config.mic.voice.strength; if ui.add(Slider::new(&mut strength, 0.0..=1.0)).changed() { self.config.mic.voice.strength = strength; self.push(); } });
             ui.horizontal(|ui| { ui.label(self.t("mic.input_gain")).on_hover_text(self.t("mic.input_gain.hint")); let mut boost = self.config.mic.input_gain_db; if ui.add(Slider::new(&mut boost, 0.0..=30.0).suffix(" dB")).on_hover_text(self.t("mic.input_gain.hint")).changed() { self.config.mic.input_gain_db = boost; self.push(); } });
@@ -1193,6 +1221,104 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
     }
 
     fn move_app(&mut self, key: &str, label: &str, target: RouteTarget) { self.config.upsert_pin(key, label, target); self.push(); }
+
+    fn enrollment_window(&mut self, ctx: &egui::Context, colors: &Colors) {
+        if !self.enroll_open { return; }
+        let mut open = true;
+        egui::Window::new("Enroll my voice")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_min_width(480.0);
+                match self.enroll_stage {
+                    EnrollStage::Intro => {
+                        ui.label(RichText::new("Guided voice enrollment").size(16.0).strong());
+                        ui.add_space(6.0);
+                        ui.label("My voice keeps only speech that matches your enrolled voice. It is useful in noisy rooms, but it adds about 0.8 seconds of delay to Discord.");
+                        ui.add_space(4.0);
+                        ui.label("The voice model runs only while this mode is selected. The voice profile is stored on this computer and is never uploaded.");
+                        ui.add_space(4.0);
+                        ui.label("We will check your microphone first, count down, then collect three good voice samples. Quiet or unclear samples are skipped instead of failing the whole setup.");
+                        ui.add_space(8.0);
+                        if ui.button("Start microphone check").clicked() {
+                            self.enroll_stage = EnrollStage::Check;
+                        }
+                        if ui.button("Cancel").clicked() { open = false; }
+                    }
+                    EnrollStage::Check => {
+                        ui.label(RichText::new("Step 1 — microphone check").size(16.0).strong());
+                        ui.add_space(6.0);
+                        ui.label("Talk normally. The meter should move clearly when you speak.");
+                        db_meter(ui, "Raw mic", self.snap.mic_in_rms, self.snap.mic_in_peak, colors.mic, colors, self.meter_floor_db);
+                        let ready = self.snap.mic_in_peak > 0.01;
+                        ui.label(RichText::new(if ready {
+                            "Good input level detected."
+                        } else {
+                            "No clear signal yet. Move closer, speak up, or choose another microphone."
+                        }).size(12.0).color(if ready { colors.ok } else { colors.warning }));
+                        ui.add_space(8.0);
+                        if ui.add_enabled(ready, egui::Button::new("Continue to countdown")).clicked() {
+                            self.enroll_countdown = Some(Instant::now() + Duration::from_secs(3));
+                            self.enroll_stage = EnrollStage::Countdown;
+                        }
+                        if ui.button("Cancel").clicked() { open = false; }
+                        ctx.request_repaint();
+                    }
+                    EnrollStage::Countdown => {
+                        let remaining = self.enroll_countdown.map(|until| until.saturating_duration_since(Instant::now()).as_secs_f32()).unwrap_or(0.0);
+                        let label = if remaining > 2.0 { "3" } else if remaining > 1.0 { "2" } else if remaining > 0.0 { "1" } else { "Speak now" };
+                        ui.vertical_centered(|ui| {
+                            ui.label(RichText::new(label).size(48.0).strong().color(colors.accent));
+                            ui.label("Relax and speak naturally when it says speak now.");
+                        });
+                        if remaining <= 0.0 {
+                            if let Some(session) = &self.session { session.start_target_enrollment(); }
+                            self.enroll_stage = EnrollStage::Recording;
+                        }
+                        if ui.button("Cancel").clicked() { open = false; }
+                        ctx.request_repaint();
+                    }
+                    EnrollStage::Recording => {
+                        ui.label(RichText::new("Step 2 — recording").size(16.0).strong());
+                        ui.add_space(6.0);
+                        ui.label("Keep talking naturally at your usual distance. You do not need to read anything special.");
+                        db_meter(ui, "Raw mic", self.snap.mic_in_rms, self.snap.mic_in_peak, colors.mic, colors, self.meter_floor_db);
+                        ui.add_space(4.0);
+                        ui.label(format!("Good samples: {}/3    Skipped: {}    Time: {:.1}s",
+                            self.snap.enroll_good, self.snap.enroll_rejected, self.snap.enroll_elapsed_ms as f32 / 1000.0));
+                        ui.label(RichText::new(&self.snap.target_status).size(12.0).color(colors.text_muted));
+                        ui.add_space(8.0);
+                        if ui.button("Cancel enrollment").clicked() {
+                            if let Some(session) = &self.session { session.cancel_target_enrollment(); }
+                            self.enroll_stage = EnrollStage::Intro;
+                        }
+                        ctx.request_repaint();
+                    }
+                    EnrollStage::Result => {
+                        if let Some(err) = &self.enroll_error {
+                            ui.label(RichText::new("Enrollment did not finish").size(16.0).strong().color(colors.danger));
+                            ui.add_space(6.0);
+                            ui.label(err);
+                            ui.label("Your previous voice profile and mode were left unchanged.");
+                        } else {
+                            ui.label(RichText::new("Voice profile ready").size(16.0).strong().color(colors.ok));
+                            ui.add_space(6.0);
+                            ui.label("Target Voice is now enabled. Discord will receive the cleaned microphone feed.");
+                            ui.label("You can change the voice mode at any time without deleting this profile.");
+                        }
+                        ui.add_space(8.0);
+                        if ui.button("Retry enrollment").clicked() {
+                            self.enroll_stage = EnrollStage::Check;
+                            self.enroll_error = None;
+                            self.enroll_countdown = None;
+                        }
+                        if ui.button("Done").clicked() { open = false; }
+                    }
+                }
+            });
+        if !open { self.enroll_open = false; }
+    }
 
     fn wizard(&mut self, ctx: &egui::Context, colors: &Colors) {
         if self.config.setup_done { return; }

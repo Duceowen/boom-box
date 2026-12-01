@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use ort::session::{builder::GraphOptimizationLevel, Session};
 use ort::value::Tensor;
@@ -16,6 +17,16 @@ const EMBEDDING_DIM: usize = 256;
 const WINDOW: usize = 12_000;
 const ENROLL_WINDOW: usize = 16_000;
 const ENROLL_SAMPLES: usize = 3;
+const ENROLL_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EnrollmentInfo {
+    pub active: bool,
+    pub good: u32,
+    pub rejected: u32,
+    pub elapsed_ms: u32,
+    pub peak: f32,
+}
 
 #[derive(Debug)]
 enum Command {
@@ -198,6 +209,11 @@ pub struct TargetVoiceGate {
     enrollment_pending: usize,
     enrollment_embeddings: Vec<Vec<f32>>,
     enrollment_result: Option<Result<Vec<f32>, String>>,
+    enrollment_active: bool,
+    enrollment_good: usize,
+    enrollment_rejected: usize,
+    enrollment_started: Option<Instant>,
+    enrollment_peak: f32,
 }
 
 impl TargetVoiceGate {
@@ -227,6 +243,11 @@ impl TargetVoiceGate {
             enrollment_pending: 0,
             enrollment_embeddings: Vec::with_capacity(ENROLL_SAMPLES),
             enrollment_result: None,
+            enrollment_active: false,
+            enrollment_good: 0,
+            enrollment_rejected: 0,
+            enrollment_started: None,
+            enrollment_peak: 0.0,
         }
     }
 
@@ -274,6 +295,18 @@ impl TargetVoiceGate {
     pub fn process(&mut self, input: &[f32], output: &mut [f32]) {
         if self.enrolling {
             output.copy_from_slice(input);
+            if self
+                .enrollment_started
+                .map(|started| started.elapsed() > ENROLL_TIMEOUT)
+                .unwrap_or(false)
+            {
+                let good = self.enrollment_good;
+                self.fail_enrollment(format!(
+                    "Enrollment timed out with {good}/{ENROLL_SAMPLES} good samples. Try again in a quiet room."
+                ));
+                output.copy_from_slice(input);
+                return;
+            }
             for sample in input {
                 self.accept_sample(*sample, true);
             }
@@ -302,8 +335,48 @@ impl TargetVoiceGate {
         self.enrollment_pending = 0;
         self.enrollment_embeddings.clear();
         self.enrollment_result = None;
-        self.status = "Listening… speak normally (0/3)".into();
+        self.enrollment_active = true;
+        self.enrollment_good = 0;
+        self.enrollment_rejected = 0;
+        self.enrollment_started = Some(Instant::now());
+        self.enrollment_peak = 0.0;
+        self.status = "Listening… say something normally (0/3 good samples)".into();
         self.ensure_worker();
+    }
+
+    /// Cancel an enrollment attempt without touching an existing profile or mode.
+    pub fn cancel_enrollment(&mut self) {
+        if !self.enrolling {
+            return;
+        }
+        self.enrolling = false;
+        self.enrollment_active = false;
+        self.enrollment.clear();
+        self.enrollment_pending = 0;
+        self.enrollment_embeddings.clear();
+        self.enrollment_result = None;
+        self.reset_analysis();
+        self.status = if self.profile.is_some() {
+            "Enrollment cancelled. Existing voice profile kept.".into()
+        } else {
+            "Enrollment cancelled.".into()
+        };
+        if !self.enabled {
+            self.stop_worker();
+        }
+    }
+
+    pub fn enrollment_info(&self) -> EnrollmentInfo {
+        EnrollmentInfo {
+            active: self.enrollment_active,
+            good: self.enrollment_good as u32,
+            rejected: self.enrollment_rejected as u32,
+            elapsed_ms: self
+                .enrollment_started
+                .map(|started| started.elapsed().as_millis().min(u32::MAX as u128) as u32)
+                .unwrap_or(0),
+            peak: self.enrollment_peak,
+        }
     }
 
     pub fn take_enrollment(&mut self) -> Option<Result<Vec<f32>, String>> {
@@ -371,20 +444,33 @@ impl TargetVoiceGate {
         let value = (self.downsample[0] + self.downsample[1] + self.downsample[2]) / 3.0;
         self.downsample_count = 0;
         if enrolling {
+            self.enrollment_peak = self.enrollment_peak.max(value.abs());
             self.enrollment.push(value);
             if self.enrollment.len() == ENROLL_WINDOW {
                 let window = std::mem::take(&mut self.enrollment);
-                if self
+                let rms = (window.iter().map(|s| s * s).sum::<f32>() / window.len() as f32).sqrt();
+                if rms < 0.004 {
+                    self.enrollment_rejected += 1;
+                    self.status = format!(
+                        "Too quiet — move closer or speak up. {} good, {} skipped.",
+                        self.enrollment_good, self.enrollment_rejected
+                    );
+                } else if self
                     .commands
                     .as_ref()
                     .and_then(|sender| sender.send(Command::Enroll { window }).ok())
                     .is_some()
                 {
                     self.enrollment_pending += 1;
+                    let collected = self.enrollment_good + self.enrollment_pending;
+                    let step = collected.min(ENROLL_SAMPLES);
+                    self.status = format!(
+                        "Listening… keep talking naturally ({step}/{ENROLL_SAMPLES} good)"
+                    );
+                } else {
+                    self.enrollment_rejected += 1;
+                    self.status = "Voice engine is not ready. Try again.".into();
                 }
-                let collected = self.enrollment_embeddings.len() + self.enrollment_pending;
-                let step = collected.min(ENROLL_SAMPLES);
-                self.status = format!("Listening… speak normally ({step}/{ENROLL_SAMPLES})");
             }
         } else {
             self.input_chunk.push(sample);
@@ -456,19 +542,22 @@ impl TargetVoiceGate {
                     match result {
                         Ok(Some(embedding)) => {
                             self.enrollment_embeddings.push(embedding);
-                            let step = self.enrollment_embeddings.len().min(ENROLL_SAMPLES);
-                            self.status =
-                                format!("Listening… speak normally ({step}/{ENROLL_SAMPLES})");
-                            if self.enrollment_embeddings.len() == ENROLL_SAMPLES
-                                && self.enrollment_pending == 0
-                            {
+                            self.enrollment_good = self.enrollment_embeddings.len();
+                            let step = self.enrollment_good.min(ENROLL_SAMPLES);
+                            self.status = format!(
+                                "Good sample {step}/{ENROLL_SAMPLES}. Keep talking naturally."
+                            );
+                            if self.enrollment_good >= ENROLL_SAMPLES && self.enrollment_pending == 0 {
                                 self.finish_enrollment();
                             }
                         }
-                        Ok(None) => self.fail_enrollment(
-                            "No clear voice detected. Speak closer to the mic and try again."
-                                .into(),
-                        ),
+                        Ok(None) => {
+                            self.enrollment_rejected += 1;
+                            self.status = format!(
+                                "Could not hear a clear voice there. {} good, {} skipped. Keep talking.",
+                                self.enrollment_good, self.enrollment_rejected
+                            );
+                        }
                         Err(err) => self.fail_enrollment(err),
                     }
                 }
@@ -503,8 +592,9 @@ impl TargetVoiceGate {
             return;
         };
         self.enrolling = false;
+        self.enrollment_active = false;
         self.enrollment_result = Some(Ok(profile));
-        self.status = "Voice enrolled".into();
+        self.status = "Voice profile ready. Target Voice is on.".into();
         if !self.enabled {
             self.stop_worker();
         }
@@ -512,8 +602,9 @@ impl TargetVoiceGate {
 
     fn fail_enrollment(&mut self, message: String) {
         self.enrolling = false;
-        self.enrollment_result = Some(Err(message));
-        self.status = "Enrollment failed".into();
+        self.enrollment_active = false;
+        self.enrollment_result = Some(Err(message.clone()));
+        self.status = message;
         if !self.enabled {
             self.stop_worker();
         }

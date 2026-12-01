@@ -301,6 +301,14 @@ impl Mixer {
         self.mic.target.start_enrollment();
     }
 
+    pub fn cancel_target_enrollment(&mut self) {
+        self.mic.target.cancel_enrollment();
+    }
+
+    pub fn target_enrollment_info(&self) -> boombox_dsp::EnrollmentInfo {
+        self.mic.target.enrollment_info()
+    }
+
     pub fn take_target_enrollment(&mut self) -> Option<Result<Vec<f32>, String>> {
         self.mic.target.take_enrollment()
     }

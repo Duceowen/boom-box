@@ -93,7 +93,13 @@ struct Shared {
     target_status: Mutex<String>,
     target_profile: Mutex<Vec<f32>>,
     target_enroll: AtomicBool,
+    target_enroll_cancel: AtomicBool,
     target_enrollment: Mutex<Option<Result<Vec<f32>, String>>>,
+    enroll_active: AtomicBool,
+    enroll_good: AtomicU32,
+    enroll_rejected: AtomicU32,
+    enroll_elapsed: AtomicU32,
+    enroll_peak: AtomicU32,
     warning: Mutex<Option<String>>,
 }
 
@@ -164,6 +170,12 @@ impl Session {
             target_status: Mutex::new(String::new()),
             target_profile: Mutex::new(config.mic.voice_profile.clone()),
             target_enroll: AtomicBool::new(false),
+            target_enroll_cancel: AtomicBool::new(false),
+            enroll_active: AtomicBool::new(false),
+            enroll_good: AtomicU32::new(0),
+            enroll_rejected: AtomicU32::new(0),
+            enroll_elapsed: AtomicU32::new(0),
+            enroll_peak: AtomicU32::new(0),
             target_enrollment: Mutex::new(None),
             warning: Mutex::new(None),
         });
@@ -256,6 +268,11 @@ impl Session {
                 .map(|g| g.clone())
                 .unwrap_or_default(),
             target_status: lock_string(&self.shared.target_status),
+            enroll_active: self.shared.enroll_active.load(Ordering::Relaxed),
+            enroll_good: self.shared.enroll_good.load(Ordering::Relaxed),
+            enroll_rejected: self.shared.enroll_rejected.load(Ordering::Relaxed),
+            enroll_elapsed_ms: self.shared.enroll_elapsed.load(Ordering::Relaxed),
+            enroll_peak: load_f32(self.shared.enroll_peak.load(Ordering::Relaxed)),
             warning: self.shared.warning.lock().ok().and_then(|g| g.clone()),
             saved_console: lock_string(&self.shared.saved_console),
             saved_multimedia: lock_string(&self.shared.saved_multimedia),
@@ -289,6 +306,14 @@ impl Session {
             *slot = None;
         }
         self.shared.target_enroll.store(true, Ordering::Relaxed);
+    }
+
+    pub fn cancel_target_enrollment(&self) {
+        self.shared.target_enroll.store(false, Ordering::Relaxed);
+        self.shared.target_enroll_cancel.store(true, Ordering::Relaxed);
+        if let Ok(mut slot) = self.shared.target_enrollment.lock() {
+            *slot = None;
+        }
     }
 
     pub fn take_target_enrollment(&self) -> Option<Result<Vec<f32>, String>> {
@@ -840,6 +865,9 @@ fn engine(
             mixer.set_target_profile(&control.target_profile);
             failed_outputs.clear();
         }
+        if shared.target_enroll_cancel.swap(false, Ordering::Relaxed) {
+            mixer.cancel_target_enrollment();
+        }
         if shared.target_enroll.swap(false, Ordering::Relaxed) {
             mixer.start_target_enrollment();
         }
@@ -1221,6 +1249,12 @@ fn engine(
                 *slot = target_status.clone();
             }
         }
+        let info = mixer.target_enrollment_info();
+        shared.enroll_active.store(info.active, Ordering::Relaxed);
+        shared.enroll_good.store(info.good, Ordering::Relaxed);
+        shared.enroll_rejected.store(info.rejected, Ordering::Relaxed);
+        shared.enroll_elapsed.store(info.elapsed_ms, Ordering::Relaxed);
+        shared.enroll_peak.store(store_f32(info.peak), Ordering::Relaxed);
         let mut capture_sum = 0.0f32;
         for b in &buffers.inputs {
             for s in b {
