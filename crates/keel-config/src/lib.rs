@@ -251,8 +251,8 @@ pub struct Config {
     /// Detected game executable stems/keys from installed launchers.
     #[serde(default)]
     pub known_games: Vec<String>,
-    /// Closing the window keeps Boom-Box running in the taskbar.
-    #[serde(default = "default_true")]
+    /// Closing the window quits Boom-Box. Set true to keep it running in the taskbar.
+    #[serde(default)]
     pub minimize_on_close: bool,
     /// Force bypass mic monitoring/processed mic routing for emergency echo debugging.
     #[serde(default)]
@@ -308,7 +308,7 @@ impl Default for Config {
             setup_done: false,
             sink_chosen: false,
             known_games: Vec::new(),
-            minimize_on_close: true,
+            minimize_on_close: false,
             force_ignore_echo: false,
             windows_park_device: String::new(),
             windows_mic_cable: String::new(),
@@ -1318,6 +1318,15 @@ pub fn match_key_for(binary: &str, label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_button_quits_by_default() {
+        assert!(!Config::default().minimize_on_close);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, r#"{ "version": 5 }"#).unwrap();
+        assert!(!Config::load(&path).unwrap().minimize_on_close);
+    }
 
     #[test]
     fn default_config_round_trips_through_json() {
