@@ -54,6 +54,17 @@ HWiNFO needs to stay running in the background. The free version turns Shared Me
 
 If HWiNFO shared memory is off, the dashboard still shows CPU/GPU/RAM/disk/network, but all temperature, power, clock, and fan fields read `0`, and the Hardware panel shows `HWINFO // NOT RUNNING`.
 
+## EDMC docking and session shutdown
+
+Command Center docks beside EDMC (`EDMarketConnector.exe`) on the primary ultrawide monitor (the leftmost display, 3440x1440 at 0,0). EDMC goes in the left slot at `16,16`; Command Center sits immediately to its right. Both windows share the same top edge. If EDMC starts a few seconds after Command Center, the dashboard keeps looking for it for 20 seconds and docks it when it appears.
+
+To make this part of the Elite session, add these two entries to the Side Launcher `userdata/config.json` `autostart` list, both with `close_on_exit: true`:
+
+- `C:\Users\mrjon\Documents\Boom-Box Command Center\boombox-command-center.exe`
+- `C:\Program Files\HWiNFO64\HWiNFO64.exe`
+
+Add the same two paths to `cleanup.close_on_exit` and to `wizard.answers.custom_apps`. The launcher then starts both with the game and closes them when Elite exits. Restarting HWiNFO each session resets the free-version 12-hour shared-memory limit.
+
 ## Notes
 
 The first version collects data with Windows counters and WMI once per second. It does not install a driver or inject into games.

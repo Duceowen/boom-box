@@ -284,6 +284,79 @@ $out | ConvertTo-Json -Compress -Depth 4
     serde_json::from_str(&text).unwrap_or_default()
 }
 
+#[derive(Clone, Copy, Debug)]
+struct WindowRect {
+    width: i32,
+}
+
+#[cfg(windows)]
+fn edmc_window(target: Option<(i32, i32)>) -> Option<WindowRect> {
+    let move_script = match target {
+        Some((x, y)) => format!(
+            "[void][Win32.EDMC]::ShowWindow($p.MainWindowHandle,9)\n[void][Win32.EDMC]::MoveWindow($p.MainWindowHandle,{x},{y},($r.Right-$r.Left),($r.Bottom-$r.Top),$true)\nStart-Sleep -Milliseconds 400\n",
+            x = x,
+            y = y
+        ),
+        None => String::new(),
+    };
+    let script = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -Namespace Win32 -Name EDMC -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+[DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h,int x,int y,int w,int height,bool repaint);
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int cmd);
+[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left,Top,Right,Bottom; }
+'@
+$p = Get-Process -Name EDMarketConnector -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+if (-not $p) { ''; exit }
+$r = New-Object Win32.EDMC+RECT
+[void][Win32.EDMC]::GetWindowRect($p.MainWindowHandle, [ref]$r)
+__MOVE__
+$r2 = New-Object Win32.EDMC+RECT
+[void][Win32.EDMC]::GetWindowRect($p.MainWindowHandle, [ref]$r2)
+"$($r2.Left) $($r2.Top) $($r2.Right-$r2.Left) $($r2.Bottom-$r2.Top)"
+"#
+    .replace("__MOVE__", &move_script);
+    let text = powershell(&script).ok()?;
+    let parts: Vec<&str> = text.split_whitespace().collect();
+    if parts.len() < 4 {
+        return None;
+    }
+    Some(WindowRect {
+        width: parts[2].parse().ok()?,
+    })
+}
+
+#[cfg(not(windows))]
+fn edmc_window(_target: Option<(i32, i32)>) -> Option<WindowRect> {
+    None
+}
+
+#[cfg(windows)]
+fn move_own_window(x: i32, y: i32) {
+    let script = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -Namespace Win32 -Name SELF -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+[DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h,int x,int y,int w,int height,bool repaint);
+[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left,Top,Right,Bottom; }
+'@
+$p = Get-Process -Id __PID__
+if ($p -and $p.MainWindowHandle -ne 0) {
+  $r = New-Object Win32.SELF+RECT
+  [void][Win32.SELF]::GetWindowRect($p.MainWindowHandle, [ref]$r)
+  [void][Win32.SELF]::MoveWindow($p.MainWindowHandle,__X__,__Y__,($r.Right-$r.Left),($r.Bottom-$r.Top),$true)
+}
+"#
+    .replace("__PID__", &std::process::id().to_string())
+    .replace("__X__", &x.to_string())
+    .replace("__Y__", &y.to_string());
+    let _ = powershell(&script);
+}
+
+#[cfg(not(windows))]
+fn move_own_window(_x: i32, _y: i32) {}
+
 fn collect_metrics() -> Metrics {
     let script = r#"
 $ErrorActionPreference = 'SilentlyContinue'
@@ -388,8 +461,19 @@ struct App {
 }
 
 impl App {
-    fn new() -> Self {
+    fn new(edmc_target: Option<(i32, i32)>) -> Self {
         let (tx, rx) = mpsc::channel();
+        if let Some(target) = edmc_target {
+            thread::spawn(move || {
+                for _ in 0..20 {
+                    if let Some(window) = edmc_window(Some(target)) {
+                        move_own_window(target.0 + window.width.max(430) + 8, target.1);
+                        break;
+                    }
+                    thread::sleep(Duration::from_secs(1));
+                }
+            });
+        }
         thread::spawn(move || loop {
             let metrics = collect_metrics();
             if tx.send(metrics).is_err() {
@@ -592,19 +676,28 @@ fn hardware_panel(ui: &mut egui::Ui, metrics: &Metrics) {
 
 fn main() -> eframe::Result<()> {
     let monitors = detect_monitors();
-    let smallest = monitors.iter().min_by_key(|monitor| monitor.width * monitor.height);
-    let mut options = eframe::NativeOptions {
+    let target_monitor = monitors
+        .iter()
+        .find(|monitor| monitor.primary)
+        .or_else(|| monitors.iter().max_by_key(|monitor| monitor.width * monitor.height));
+    let edmc = edmc_window(None);
+    let mut position = (16, 16);
+    let mut edmc_target = None;
+    if let Some(monitor) = target_monitor {
+        let edmc_x = monitor.x + 16;
+        let edmc_y = monitor.y + 16;
+        let edmc_width = edmc.map(|window| window.width).unwrap_or(430).max(430);
+        position = (edmc_x + edmc_width + 8, edmc_y);
+        edmc_target = Some((edmc_x, edmc_y));
+    }
+    let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Boom-Box Command Center")
             .with_inner_size([620.0, 880.0])
-            .with_min_inner_size([480.0, 680.0]),
+            .with_min_inner_size([480.0, 680.0])
+            .with_position(Pos2::new(position.0 as f32, position.1 as f32)),
         ..Default::default()
     };
-    if let Some(monitor) = smallest {
-        options.viewport = options
-            .viewport
-            .with_position(Pos2::new(monitor.x as f32 + 16.0, monitor.y as f32 + 16.0));
-    }
     eframe::run_native(
         "Boom-Box Command Center",
         options,
@@ -618,7 +711,7 @@ fn main() -> eframe::Result<()> {
             visuals.widgets.inactive.bg_fill = BG;
             visuals.widgets.hovered.bg_fill = GRID;
             cc.egui_ctx.set_visuals(visuals);
-            Ok(Box::new(App::new()))
+            Ok(Box::new(App::new(edmc_target)))
         }),
     )
 }
