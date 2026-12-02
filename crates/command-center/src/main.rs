@@ -676,9 +676,12 @@ fn hardware_panel(ui: &mut egui::Ui, metrics: &Metrics) {
 
 fn main() -> eframe::Result<()> {
     let monitors = detect_monitors();
+    // Games own the primary ultrawide; Discord owns the smallest monitor.
+    // EDMC and Command Center share the largest remaining monitor (the 4K display).
     let target_monitor = monitors
         .iter()
-        .find(|monitor| monitor.primary)
+        .filter(|monitor| !monitor.primary)
+        .max_by_key(|monitor| monitor.width * monitor.height)
         .or_else(|| monitors.iter().max_by_key(|monitor| monitor.width * monitor.height));
     let edmc = edmc_window(None);
     let mut position = (16, 16);

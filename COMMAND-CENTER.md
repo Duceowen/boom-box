@@ -56,7 +56,7 @@ If HWiNFO shared memory is off, the dashboard still shows CPU/GPU/RAM/disk/netwo
 
 ## EDMC docking and session shutdown
 
-Command Center docks beside EDMC (`EDMarketConnector.exe`) on the primary ultrawide monitor (the leftmost display, 3440x1440 at 0,0). EDMC goes in the left slot at `16,16`; Command Center sits immediately to its right. Both windows share the same top edge. If EDMC starts a few seconds after Command Center, the dashboard keeps looking for it for 20 seconds and docks it when it appears.
+Command Center docks beside EDMC (`EDMarketConnector.exe`) on the 4K work monitor — the largest non-primary display (currently 2560x1440 at 3440,0). The primary ultrawide is left for games and media, and the smallest 1080p display is left for Discord. EDMC goes in the left slot; Command Center sits immediately to its right, sharing the same top edge. If EDMC starts a few seconds after Command Center, the dashboard keeps looking for it for 20 seconds and docks it when it appears.
 
 To make this part of the Elite session, add these two entries to the Side Launcher `userdata/config.json` `autostart` list, both with `close_on_exit: true`:
 
