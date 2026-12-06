@@ -138,6 +138,8 @@
   "mic.input_gain.hint": "Boosts a quiet microphone before cleaning and before sidetone. Raise it until your voice is clear, then stop. Raising it too far also raises background noise.",
   "mic.proximity": "Close-mic bass boost",
   "mic.proximity.hint": "Adds a little bass that only a mouth close to the mic produces, so voices farther away sound thinner next to yours.",
+  "mic.highpass_hz": "Cut bass below",
+  "mic.highpass_hz.hint": "Removes fan and desk rumble below this pitch. Lower it if your voice sounds thin.",
   "mic.auto_level": "Auto-level quiet mic",
   "mic.auto_level.hint": "Raises a quiet microphone to a steady speech level, even with cleaning off.",
   "mic.gate": "Gate",

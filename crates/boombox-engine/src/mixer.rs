@@ -69,6 +69,7 @@ pub struct MicDsp {
     pub compressor: boombox_dsp::CompressorParams,
     pub eq: EqSettings,
     pub highpass: bool,
+    pub highpass_hz: f32,
     /// Linear gain applied to the raw microphone before everything else.
     pub input_gain: f32,
     pub proximity_boost: bool,
@@ -123,6 +124,7 @@ impl DspParams {
                 compressor: config.mic.compressor,
                 eq: config.mic.eq,
                 highpass: config.mic.highpass,
+            highpass_hz: config.mic.highpass_hz,
                 input_gain: db_to_lin(config.mic.input_gain_db),
                 proximity_boost: config.mic.proximity_boost,
                 auto_level: config.mic.auto_level,
@@ -200,6 +202,7 @@ struct MicChain {
     highpass: boombox_dsp::Biquad,
     highpass2: boombox_dsp::Biquad,
     highpass_on: bool,
+    highpass_hz: f32,
     proximity: boombox_dsp::Biquad,
     proximity_on: bool,
     gain: f32,
@@ -361,6 +364,7 @@ impl Mixer {
                 highpass: boombox_dsp::Biquad::identity(),
                 highpass2: boombox_dsp::Biquad::identity(),
                 highpass_on: false,
+        highpass_hz: 0.0,
                 proximity: boombox_dsp::Biquad::identity(),
                 proximity_on: false,
                 gain: 1.0,
@@ -638,8 +642,11 @@ impl Mixer {
                 | boombox_dsp::VoiceMode::Isolate
                 | boombox_dsp::VoiceMode::Target
         );
-        if params.mic.highpass != self.mic.highpass_on {
+        if params.mic.highpass != self.mic.highpass_on
+            || (params.mic.highpass && (params.mic.highpass_hz - self.mic.highpass_hz).abs() > 0.5)
+        {
             self.mic.highpass_on = params.mic.highpass;
+            self.mic.highpass_hz = params.mic.highpass_hz;
             // Fans, PC hum and desk rumble sit at 100-300 Hz in the measured
             // recordings. Two stages at 130 Hz (24 dB per octave) take most of it
             // out and leave the voice's body and clarity.
@@ -647,7 +654,7 @@ impl Mixer {
                 if params.mic.highpass {
                     boombox_dsp::Biquad::design(
                         boombox_dsp::FilterKind::HighPass,
-                        130.0,
+                        params.mic.highpass_hz.clamp(40.0, 250.0),
                         0.0,
                         0.707,
                         SAMPLE_RATE,

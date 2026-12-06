@@ -138,6 +138,8 @@
   "mic.input_gain.hint": "Amplifie un micro faible avant le nettoyage et le retour. Montez jusqu'à ce que votre voix soit claire, puis arrêtez. Trop monter amplifie aussi le bruit de fond.",
   "mic.proximity": "Renfort des graves de proximité",
   "mic.proximity.hint": "Ajoute un peu de grave que seule une bouche proche du micro produit, pour que les voix éloignées paraissent plus fines.",
+  "mic.highpass_hz": "Couper les graves sous",
+  "mic.highpass_hz.hint": "Supprime le bruit de ventilateur et de bureau sous cette fréquence. Baissez la valeur si votre voix paraît fine.",
   "mic.auto_level": "Niveler un micro faible",
   "mic.auto_level.hint": "Remonte un micro faible à un niveau de voix stable, même sans nettoyage.",
   "mic.gate": "Porte",

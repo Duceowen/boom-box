@@ -138,6 +138,8 @@
   "mic.input_gain.hint": "Vahvistaa hiljaisen mikrofonin ennen puhdistusta ja sivuääntä. Nosta, kunnes ääni on selkeä, ja lopeta siihen. Liian suuri vahvistus nostaa myös taustaääniä.",
   "mic.proximity": "Lähimikrofonin bassokorostus",
   "mic.proximity.hint": "Lisää hieman bassoa, jota vain lähellä mikrofonia oleva suu tuottaa, joten kauempana olevat äänet kuulostavat ohuemmilta.",
+  "mic.highpass_hz": "Leikkaa bassot alle",
+  "mic.highpass_hz.hint": "Poistaa tuulettimen ja pöydän jyrinän tämän taajuuden alapuolelta. Laske arvoa, jos äänesi kuulostaa ohuelta.",
   "mic.auto_level": "Hiljaisen mikrofonin automaattinen taso",
   "mic.auto_level.hint": "Nostaa hiljaisen mikrofonin tasaiselle puhetasolle, vaikka puhdistus olisi pois päältä.",
   "mic.gate": "Portti",

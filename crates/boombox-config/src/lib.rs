@@ -227,6 +227,9 @@ pub struct MicConfig {
     /// 80 Hz high-pass in front of the voice. Part of the Clean preset.
     #[serde(default = "default_leave_device")]
     pub highpass: bool,
+    /// Where the high-pass cuts, in Hz. Lower keeps more of the voice's body.
+    #[serde(default = "default_highpass_hz")]
+    pub highpass_hz: f32,
     /// Extra gain on the raw microphone, in dB, before cleaning and sidetone.
     /// Quiet headsets need it. Zero leaves the signal alone.
     #[serde(default)]
@@ -239,6 +242,10 @@ pub struct MicConfig {
     /// cleaning on. Off by default.
     #[serde(default)]
     pub auto_level: bool,
+}
+
+fn default_highpass_hz() -> f32 {
+    100.0
 }
 
 impl Default for MicConfig {
@@ -254,6 +261,7 @@ impl Default for MicConfig {
             compressor: CompressorParams::default(),
             eq: EqSettings::flat(),
             highpass: true,
+            highpass_hz: 100.0,
             input_gain_db: 0.0,
             proximity_boost: false,
             auto_level: false,
