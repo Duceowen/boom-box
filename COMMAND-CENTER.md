@@ -7,7 +7,7 @@ First working version of the gaming dashboard.
 Standalone:
 
 ```text
-boombox-command-center.exe
+boom-box-command-center.exe
 ```
 
 Or:
@@ -60,7 +60,7 @@ Command Center docks beside EDMC (`EDMarketConnector.exe`) on the 4K work monito
 
 To make this part of the Elite session, add these two entries to the Side Launcher `userdata/config.json` `autostart` list, both with `close_on_exit: true`:
 
-- `C:\Users\mrjon\Documents\Boom-Box Command Center\boombox-command-center.exe`
+- `C:\Users\mrjon\Documents\Boom-Box Command Center\boom-box-command-center.exe`
 - `C:\Program Files\HWiNFO64\HWiNFO64.exe`
 
 Add the same two paths to `cleanup.close_on_exit` and to `wizard.answers.custom_apps`. The launcher then starts both with the game and closes them when Elite exits. Restarting HWiNFO each session resets the free-version 12-hour shared-memory limit.

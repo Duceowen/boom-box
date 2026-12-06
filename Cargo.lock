@@ -270,6 +270,76 @@ dependencies = [
 ]
 
 [[package]]
+name = "boombox-app"
+version = "0.4.4"
+dependencies = [
+ "boombox-backend",
+ "boombox-config",
+ "boombox-dsp",
+ "boombox-engine",
+ "eframe",
+ "egui",
+ "env_logger",
+ "image",
+ "log",
+ "serde",
+ "serde_json",
+ "tray-icon",
+ "winres",
+]
+
+[[package]]
+name = "boombox-backend"
+version = "0.4.4"
+dependencies = [
+ "boombox-config",
+ "boombox-dsp",
+ "boombox-engine",
+ "libpulse-binding",
+ "libpulse-simple-binding",
+ "log",
+ "rtrb",
+ "wasapi",
+ "windows 0.61.3",
+ "winreg",
+]
+
+[[package]]
+name = "boombox-config"
+version = "0.4.4"
+dependencies = [
+ "boombox-dsp",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "windows 0.61.3",
+]
+
+[[package]]
+name = "boombox-dsp"
+version = "0.4.4"
+dependencies = [
+ "dfn3_rs",
+ "hush-vani",
+ "log",
+ "nnnoiseless",
+ "ort",
+ "realfft",
+ "rustfft",
+ "serde",
+ "signalsmith-stretch",
+]
+
+[[package]]
+name = "boombox-engine"
+version = "0.4.4"
+dependencies = [
+ "boombox-config",
+ "boombox-dsp",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1799,76 +1869,6 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "boombox-app"
-version = "0.4.4"
-dependencies = [
- "eframe",
- "egui",
- "env_logger",
- "image",
- "boombox-backend",
- "boombox-config",
- "boombox-dsp",
- "boombox-engine",
- "log",
- "serde",
- "serde_json",
- "tray-icon",
- "winres",
-]
-
-[[package]]
-name = "boombox-backend"
-version = "0.4.4"
-dependencies = [
- "boombox-config",
- "boombox-dsp",
- "boombox-engine",
- "libpulse-binding",
- "libpulse-simple-binding",
- "log",
- "rtrb",
- "wasapi",
- "windows 0.61.3",
- "winreg",
-]
-
-[[package]]
-name = "boombox-config"
-version = "0.4.4"
-dependencies = [
- "boombox-dsp",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "windows 0.61.3",
-]
-
-[[package]]
-name = "boombox-dsp"
-version = "0.4.4"
-dependencies = [
- "dfn3_rs",
- "hush-vani",
- "log",
- "nnnoiseless",
- "ort",
- "realfft",
- "rustfft",
- "serde",
- "signalsmith-stretch",
-]
-
-[[package]]
-name = "boombox-engine"
-version = "0.4.4"
-dependencies = [
- "boombox-config",
- "boombox-dsp",
 ]
 
 [[package]]

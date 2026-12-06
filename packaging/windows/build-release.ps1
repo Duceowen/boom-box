@@ -39,7 +39,7 @@ $copies = @(
     @{ From = (Join-Path $PSScriptRoot 'Start Command Center.cmd'); To = 'Start Command Center.cmd' }
 )
 if ($CommandCenterExe -and (Test-Path -LiteralPath $CommandCenterExe)) {
-    $copies += @{ From = $CommandCenterExe; To = 'boombox-command-center.exe' }
+    $copies += @{ From = $CommandCenterExe; To = 'boom-box-command-center.exe' }
 }
 
 $runtime = Join-Path $PSScriptRoot 'runtime'

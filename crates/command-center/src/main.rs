@@ -395,7 +395,7 @@ if ($journal) {
 $sidetonePeak = 0
 $aecLag = 0
 $aecFrozen = $false
-$logPath = Join-Path $env:LOCALAPPDATA 'Boom-Box\logs\boombox.log'
+$logPath = Join-Path $env:LOCALAPPDATA 'BoomBox\logs\boombox.log'
 $metricLine = Get-Content -LiteralPath $logPath -Tail 200 -ErrorAction SilentlyContinue | Where-Object { $_ -match 'render-metrics' } | Select-Object -Last 1
 if ($metricLine -and $metricLine -match 'side=([0-9.]+)') { $sidetonePeak = Num $Matches[1] }
 if ($metricLine -and $metricLine -match 'aec_lag=([0-9]+)') { $aecLag = Num $Matches[1] }
@@ -522,7 +522,7 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(10, 6)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("SIDEWINDER // COMMAND CENTER").monospace().size(16.0).strong().color(GREEN));
+                    ui.label(egui::RichText::new("BOOMBOX // COMMAND CENTER").monospace().size(16.0).strong().color(GREEN));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(egui::RichText::new(self.metrics.updated.clone()).monospace().size(14.0).color(CYAN));
                     });

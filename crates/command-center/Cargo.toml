@@ -7,7 +7,7 @@ license.workspace = true
 description = "Boom-Box Command Center dashboard."
 
 [[bin]]
-name = "boombox-command-center"
+name = "boom-box-command-center"
 path = "src/main.rs"
 
 [dependencies]
