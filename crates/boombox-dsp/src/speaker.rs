@@ -832,7 +832,7 @@ impl TargetVoiceGate {
         let target = if self.lock_open {
             1.0
         } else {
-            db_to_lin(-35.0)
+            db_to_lin(-28.0)
         };
         for out in output.iter_mut() {
             let sample = match self.lock_out.pop_front() {
@@ -865,13 +865,13 @@ impl TargetVoiceGate {
         }
         // Within two seconds of closing it is most likely you again after a
         // pause, so a weaker match is enough. A stranger needs the full score.
-        let recent = self.lock_closed_for <= 20;
+        let recent = self.lock_closed_for <= 40;
         let open_at = if recent {
-            (self.threshold * 0.4).clamp(0.12, 0.3)
+            (self.threshold * 0.3).clamp(0.10, 0.25)
         } else {
-            (self.threshold * 0.55).clamp(0.14, 0.5)
+            (self.threshold * 0.4).clamp(0.12, 0.35)
         };
-        let close_at = (self.threshold * 0.25).clamp(0.05, 0.22);
+        let close_at = (self.threshold * 0.2).clamp(0.04, 0.18);
         if !self.lock_open {
             if score >= open_at {
                 self.lock_open = true;
@@ -879,7 +879,7 @@ impl TargetVoiceGate {
             }
         } else if score < close_at {
             self.lock_below += 1;
-            if self.lock_below >= 6 {
+            if self.lock_below >= 10 {
                 self.lock_open = false;
                 self.lock_closed_for = 0;
             }
