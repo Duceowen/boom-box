@@ -188,6 +188,7 @@ struct MicChain {
     gate: Gate,
     compressor: Compressor,
     leveler: Leveler,
+    expander: boombox_dsp::AdaptiveExpander,
     eq: StereoEq,
     highpass: boombox_dsp::Biquad,
     highpass_on: bool,
@@ -218,13 +219,13 @@ impl Leveler {
     }
 
     fn gain_for(&mut self, level: f32, active: bool) -> f32 {
-        if active && level > 0.003 {
+        if active && level > 0.01 {
             self.env += (level - self.env) * self.follow;
             if self.env > 1.0e-4 {
-                // About -15 dBFS, and never more than +20 dB. The denoisers
-                // leave speech well below the old -18 dBFS target, and a +12 dB
-                // cap kept quiet voices quiet in every cleaning mode.
-                let desired = (0.18 / self.env).clamp(0.7, db_to_lin(20.0));
+                // About -16 dBFS, and never more than +15 dB. It only follows
+                // sound above -40 dBFS, so breathing and room noise are not
+                // lifted along with the voice.
+                let desired = (0.16 / self.env).clamp(0.7, db_to_lin(15.0));
                 self.gain += (desired - self.gain) * self.glide;
             }
         }
@@ -271,6 +272,7 @@ impl Mixer {
                 gate: Gate::new(SAMPLE_RATE),
                 compressor: Compressor::new(SAMPLE_RATE),
                 leveler: Leveler::new(SAMPLE_RATE),
+                expander: boombox_dsp::AdaptiveExpander::new(SAMPLE_RATE),
                 eq: StereoEq::new(SAMPLE_RATE),
                 highpass: boombox_dsp::Biquad::identity(),
                 highpass_on: false,
@@ -536,7 +538,10 @@ impl Mixer {
         };
         let level_voice = matches!(
             params.mic.voice.mode,
-            boombox_dsp::VoiceMode::Light | boombox_dsp::VoiceMode::Strong | boombox_dsp::VoiceMode::Isolate
+            boombox_dsp::VoiceMode::Light
+                | boombox_dsp::VoiceMode::Strong
+                | boombox_dsp::VoiceMode::Isolate
+                | boombox_dsp::VoiceMode::Target
         );
         if params.mic.highpass != self.mic.highpass_on {
             self.mic.highpass_on = params.mic.highpass;
@@ -576,14 +581,26 @@ impl Mixer {
             // Compressor follows the cleaned voice, not the raw room, so it does
             // not stack a second cut on top of the model.
             let comp = self.mic.compressor.gain_for(cleaned.abs());
+            // Isolating modes also learn the voice level and turn down breathing,
+            // key clicks and quiet room sound well under it.
+            let expand = if matches!(
+                params.mic.voice.mode,
+                boombox_dsp::VoiceMode::Isolate | boombox_dsp::VoiceMode::Target
+            ) {
+                self.mic
+                    .expander
+                    .gain_for(cleaned.abs(), params.mic.voice.strength)
+            } else {
+                1.0
+            };
             let leveled = if level_voice {
-                self.mic.leveler.gain_for(cleaned.abs(), gate > 0.5)
+                self.mic.leveler.gain_for(cleaned.abs(), gate > 0.5 && expand > 0.5)
             } else {
                 1.0
             };
             let (left, right) = self.mic.eq.process_pair(
-                cleaned * gate * comp * leveled,
-                cleaned * gate * comp * leveled,
+                cleaned * gate * comp * leveled * expand,
+                cleaned * gate * comp * leveled * expand,
             );
             self.mic.gain += (mic_target - self.mic.gain) * self.gain_coeff;
             let left = safety_limit(left * self.mic.gain);

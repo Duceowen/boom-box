@@ -979,7 +979,7 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                     let status = if self.config.mic.voice_profile_invalid {
                         "Saved profile needs repair — run guided enrollment.".to_string()
                     } else if !enrolled {
-                        "Needs enrollment — guided setup is recommended.".to_string()
+                        "Not enrolled yet. Isolate is used until you enroll your voice.".to_string()
                     } else if self.snap.target_status.is_empty() {
                         "Voice profile ready.".to_string()
                     } else {
@@ -1286,7 +1286,11 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                     EnrollStage::Recording => {
                         ui.label(RichText::new("Step 2 — recording").size(16.0).strong());
                         ui.add_space(6.0);
-                        ui.label("Keep talking naturally at your usual distance. You do not need to read anything special.");
+                        ui.label("Read this aloud at your normal volume and pace, at your usual distance from the microphone. If it ends, start again from the top.");
+                        ui.add_space(4.0);
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.label(RichText::new("The quick brown fox jumps over the lazy dog. Seven bright lanterns floated above the quiet harbor while a small crew packed boxes of warm bread, green apples, and fresh coffee. Nobody hurried, and everyone agreed that the morning felt unusually calm. Please call me back when you have finished checking the schedule for Thursday.").size(14.0));
+                        });
                         db_meter(ui, "Raw mic", self.snap.mic_in_rms, self.snap.mic_in_peak, colors.mic, colors, self.meter_floor_db);
                         ui.add_space(4.0);
                         ui.label(format!("Good samples: {}/3    Skipped: {}    Time: {:.1}s",

@@ -778,6 +778,9 @@ fn engine(
     let mut next_render_attempt = Instant::now();
     let mut render_warmup: u8 = 0;
     let mut mic_render: Option<RenderOutput> = None;
+    // Cleaned microphone bytes waiting for room in the virtual cable. A cable
+    // runs on its own clock, so a block is queued instead of dropped.
+    let mut mic_queue: Vec<u8> = Vec::new();
     let mut mic_id = String::new();
     let mut mic_err = String::new();
     let mut next_mic_render_attempt = Instant::now();
@@ -911,12 +914,14 @@ fn engine(
                 log::info!("virtual microphone output off");
             }
             mic_render = None;
+            mic_queue.clear();
             mic_id.clear();
             mic_err.clear();
         } else if mic_render.is_none() || wanted_mic != mic_id {
             if Instant::now() >= next_mic_render_attempt {
-                match open_render(wanted_mic) {
+                match open_render_with(wanted_mic, 400_000) {
                     Ok(client) => {
+                        mic_queue.clear();
                         log::info!("playing the cleaned microphone to {wanted_mic}");
                         mic_render = Some(client);
                         mic_err.clear();
@@ -1315,7 +1320,7 @@ fn engine(
                 threshold_db: load_f32(shared.ambient_threshold.load(Ordering::Relaxed)),
                 range_db: load_f32(shared.ambient_range.load(Ordering::Relaxed)),
                 attack_ms: 2.0,
-                hold_ms: 80.0,
+                hold_ms: 160.0,
                 release_ms: 250.0,
                 hysteresis_db: 6.0,
             };
@@ -1495,15 +1500,28 @@ fn engine(
         }
         if !force_ignore_echo {
             if let Some(output) = mic_render.as_ref() {
-                if output.client.get_available_space_in_frames().unwrap_or(0) >= frames as u32 {
-                    f32_bytes_into(&buffers.mic_out, &mut buffers.mic_bytes);
+                f32_bytes_into(&buffers.mic_out, &mut buffers.mic_bytes);
+                mic_queue.extend_from_slice(&buffers.mic_bytes);
+                // Keep at most 60 ms queued (8 bytes per stereo frame). If the
+                // cable stalls longer than that, the oldest audio goes first.
+                let cap = 2_880 * 8;
+                if mic_queue.len() > cap {
+                    let extra = mic_queue.len() - cap;
+                    mic_queue.drain(..extra);
+                }
+                let space = output.client.get_available_space_in_frames().unwrap_or(0) as usize;
+                let writable = (mic_queue.len() / 8).min(space);
+                if writable > 0 {
                     if output
                         .render
-                        .write_to_device(&buffers.mic_bytes, None)
+                        .write_to_device(&mic_queue[..writable * 8], None)
                         .is_err()
                     {
                         mic_render = None;
+                        mic_queue.clear();
                         next_mic_render_attempt = Instant::now() + Duration::from_millis(500);
+                    } else {
+                        mic_queue.drain(..writable * 8);
                     }
                 }
             }
@@ -2178,6 +2196,12 @@ fn open_loopback(
 }
 
 fn open_render(device_id: &str) -> Result<RenderOutput, String> {
+    open_render_with(device_id, 100_000)
+}
+
+/// `buffer_hns` is the device buffer in 100 ns units. The virtual cable gets a
+/// larger one than the headphones so it can ride out clock drift.
+fn open_render_with(device_id: &str, buffer_hns: i64) -> Result<RenderOutput, String> {
     let _ = wasapi::initialize_mta();
     let enumerator = DeviceEnumerator::new().map_err(|err| err.to_string())?;
     let device = if device_id.is_empty() {
@@ -2194,7 +2218,7 @@ fn open_render(device_id: &str) -> Result<RenderOutput, String> {
     let format = WaveFormat::new(32, 32, SampleType::Float, 48_000, 2, None);
     let mode = StreamMode::EventsShared {
         autoconvert: true,
-        buffer_duration_hns: 100_000,
+        buffer_duration_hns: buffer_hns,
     };
     client
         .initialize_client(&format, Direction::Render, mode, None)

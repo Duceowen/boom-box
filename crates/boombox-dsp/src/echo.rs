@@ -26,6 +26,8 @@ pub struct AcousticEchoCanceller {
     mic_pos: usize,
     sample_count: usize,
     lag: usize,
+    candidate_lag: usize,
+    candidate_hits: u8,
     step: f32,
     leak: f32,
     mic_energy: f32,
@@ -45,7 +47,9 @@ impl AcousticEchoCanceller {
             mic_pos: 0,
             sample_count: 0,
             lag: 0,
-            step: 0.035,
+            candidate_lag: 0,
+            candidate_hits: 0,
+            step: 0.02,
             leak: 0.999995,
             mic_energy: 0.0,
             ref_energy: 0.0,
@@ -61,6 +65,8 @@ impl AcousticEchoCanceller {
         self.mic_pos = 0;
         self.sample_count = 0;
         self.lag = 0;
+        self.candidate_lag = 0;
+        self.candidate_hits = 0;
         self.mic_energy = 0.0;
         self.ref_energy = 0.0;
         self.frozen = false;
@@ -112,7 +118,7 @@ impl AcousticEchoCanceller {
 
         // Never subtract more than the microphone signal itself. This is the
         // single biggest guard against metallic artifacts.
-        let ceiling = mic.abs() * 1.15 + 1.0e-6;
+        let ceiling = mic.abs() + 1.0e-6;
         estimate = estimate.clamp(-ceiling, ceiling);
         let residual = mic - estimate;
 
@@ -157,11 +163,23 @@ impl AcousticEchoCanceller {
             }
         }
         // Only trust a clear correlation. Otherwise keep the previous delay.
-        if best_score > 0.08 {
-            if best_lag != self.lag {
-                self.weights.fill(0.0);
-                self.lag = best_lag;
-            }
+        // Resetting the filter on every small wobble of the estimate is what
+        // made ambient sidetone warble, so a new delay must be far from the
+        // current one and win several checks in a row before it is used.
+        if best_score <= 0.12 || best_lag.abs_diff(self.lag) <= ALIGN_STEP * 4 {
+            self.candidate_hits = 0;
+            return;
+        }
+        if best_lag.abs_diff(self.candidate_lag) <= ALIGN_STEP * 2 {
+            self.candidate_hits = self.candidate_hits.saturating_add(1);
+        } else {
+            self.candidate_lag = best_lag;
+            self.candidate_hits = 1;
+        }
+        if self.candidate_hits >= 3 || self.sample_count < ALIGN_PERIOD * 3 {
+            self.weights.fill(0.0);
+            self.lag = self.candidate_lag;
+            self.candidate_hits = 0;
         }
     }
 }

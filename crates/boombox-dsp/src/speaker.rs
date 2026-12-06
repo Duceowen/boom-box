@@ -17,7 +17,7 @@ const EMBEDDING_DIM: usize = 256;
 const WINDOW: usize = 12_000;
 const ENROLL_WINDOW: usize = 8_000;
 const ENROLL_SAMPLES: usize = 3;
-const ENROLL_TIMEOUT: Duration = Duration::from_secs(15);
+const ENROLL_TIMEOUT: Duration = Duration::from_secs(45);
 const MIN_CONSISTENCY: f32 = 0.20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -95,11 +95,11 @@ impl SpeakerModel {
             let rms = (frame.iter().map(|sample| sample * sample).sum::<f32>()
                 / frame.len() as f32)
                 .sqrt();
-            if rms >= 0.002 {
+            if rms >= 0.0008 {
                 voiced.extend_from_slice(frame);
             }
         }
-        if voiced.len() < 4_000 {
+        if voiced.len() < 2_400 {
             return Ok(None);
         }
         let features = fbank(&voiced);
@@ -450,7 +450,7 @@ impl TargetVoiceGate {
             if self.enrollment.len() == ENROLL_WINDOW {
                 let window = std::mem::take(&mut self.enrollment);
                 let rms = (window.iter().map(|s| s * s).sum::<f32>() / window.len() as f32).sqrt();
-                if rms < 0.004 {
+                if rms < 0.0015 {
                     self.enrollment_rejected += 1;
                     self.status = format!(
                         "Too quiet — move closer or speak up. {} good, {} skipped.",

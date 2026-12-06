@@ -315,7 +315,7 @@ impl VoiceCleaner {
             if mode != VoiceMode::Strong {
                 self.strong = None;
             }
-            if mode != VoiceMode::Isolate {
+            if !matches!(mode, VoiceMode::Isolate | VoiceMode::Target) {
                 self.isolate = None;
             }
         }
@@ -344,7 +344,9 @@ impl VoiceCleaner {
 
     pub fn process(&mut self, input: &[f32], output: &mut [f32]) {
         assert_eq!(input.len(), output.len());
-        if self.mode == VoiceMode::Off || self.mode == VoiceMode::Target || self.strength <= 0.001 {
+        // Target runs the Isolate model too. The speaker gate sits in front of it,
+        // and an unenrolled profile still gets isolation instead of raw audio.
+        if self.mode == VoiceMode::Off || self.strength <= 0.001 {
             output.copy_from_slice(input);
             self.apply_pitch(output);
             return;
@@ -392,12 +394,12 @@ impl VoiceCleaner {
             model.set_attenuation_limit(self.strength * 60.0);
             self.strong = Some(model);
         }
-        if self.mode == VoiceMode::Isolate && self.isolate.is_none() {
+        if matches!(self.mode, VoiceMode::Isolate | VoiceMode::Target) && self.isolate.is_none() {
             match hush_vani::Hush::new() {
                 Ok(model) => {
                     let mut stream = hush_vani::HushStream::new(std::sync::Arc::new(model));
                     if self.strength < 0.98 {
-                        stream.set_atten_lim_db(Some((self.strength * 30.0).max(3.0)));
+                        stream.set_atten_lim_db(Some((self.strength * 60.0).max(6.0)));
                     }
                     self.isolate = Some(stream);
                 }
@@ -415,8 +417,7 @@ impl VoiceCleaner {
             VoiceMode::Off => self.frame_out = self.frame_in,
             VoiceMode::Light => self.run_light(),
             VoiceMode::Strong => self.run_strong(),
-            VoiceMode::Isolate => self.run_isolate(),
-            VoiceMode::Target => self.frame_out = self.frame_in,
+            VoiceMode::Isolate | VoiceMode::Target => self.run_isolate(),
         }
     }
 
@@ -460,7 +461,7 @@ impl VoiceCleaner {
             return;
         };
         if self.strength < 0.98 {
-            model.set_atten_lim_db(Some((self.strength * 30.0).max(3.0)));
+            model.set_atten_lim_db(Some((self.strength * 60.0).max(6.0)));
         } else {
             model.set_atten_lim_db(None);
         }
