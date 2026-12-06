@@ -194,6 +194,8 @@ struct MicChain {
     leveler: Leveler,
     pregain: PreGain,
     expander: boombox_dsp::AdaptiveExpander,
+    /// Keeps the boosted voice from overloading the cleaner on loud words.
+    pre_limit: f32,
     eq: StereoEq,
     highpass: boombox_dsp::Biquad,
     highpass2: boombox_dsp::Biquad,
@@ -354,6 +356,7 @@ impl Mixer {
                 leveler: Leveler::new(SAMPLE_RATE),
                 pregain: PreGain::new(SAMPLE_RATE),
                 expander: boombox_dsp::AdaptiveExpander::new(SAMPLE_RATE),
+            pre_limit: 1.0,
                 eq: StereoEq::new(SAMPLE_RATE),
                 highpass: boombox_dsp::Biquad::identity(),
                 highpass2: boombox_dsp::Biquad::identity(),
@@ -616,7 +619,12 @@ impl Mixer {
         self.mic.gate.set(&gate_params, SAMPLE_RATE);
         self.mic.compressor.set(&params.mic.compressor, SAMPLE_RATE);
         self.mic.target.set(&params.mic.voice);
-        self.mic.voice.set(&params.mic.voice);
+        // My Voice cleans with Strong first, then the voice match decides.
+        let mut cleaner_params = params.mic.voice.clone();
+        if cleaner_params.mode == boombox_dsp::VoiceMode::Target {
+            cleaner_params.mode = boombox_dsp::VoiceMode::Strong;
+        }
+        self.mic.voice.set(&cleaner_params);
         self.mic.eq.set(&params.mic.eq, SAMPLE_RATE);
         let mic_target = if params.mic.muted {
             0.0
@@ -681,22 +689,26 @@ impl Mixer {
             } else {
                 1.0
             };
-            self.mic.mono[frame] = raw * lift;
+            let boosted = raw * lift;
+            let need = (0.35 / boosted.abs().max(1e-6)).min(1.0);
+            self.mic.pre_limit = if need < self.mic.pre_limit {
+                need
+            } else {
+                self.mic.pre_limit + (1.0 - self.mic.pre_limit) * 0.0005
+            };
+            self.mic.mono[frame] = boosted * self.mic.pre_limit;
         }
+        self.mic.voice.process(
+            &self.mic.mono[..frames],
+            &mut self.mic.cleaned[..frames],
+        );
         self.mic
             .target
-            .process(&self.mic.mono[..frames], &mut self.mic.targeted[..frames]);
+            .process(&self.mic.cleaned[..frames], &mut self.mic.targeted[..frames]);
         // Voice Lock has already isolated the voice and gated everyone else,
         // so the older cleaners stay out of its way.
-        let lock_on = self.mic.target.lock_active();
-        if lock_on {
-            self.mic.cleaned[..frames].copy_from_slice(&self.mic.targeted[..frames]);
-        } else {
-            self.mic.voice.process(
-                &self.mic.targeted[..frames],
-                &mut self.mic.cleaned[..frames],
-            );
-        }
+        let _lock_on = self.mic.target.lock_active();
+        self.mic.cleaned[..frames].copy_from_slice(&self.mic.targeted[..frames]);
 
         for frame in 0..frames {
             let i = frame * 2;
@@ -714,10 +726,11 @@ impl Mixer {
             let comp = self.mic.compressor.gain_for(cleaned.abs());
             // Isolating modes learn the voice level and turn down breathing,
             // key clicks and quiet room sound well under it (10 ms look-ahead).
-            let cleaned = if !lock_on
-                && matches!(
+            let cleaned = if matches!(
                     params.mic.voice.mode,
-                    boombox_dsp::VoiceMode::Isolate | boombox_dsp::VoiceMode::Target
+                    boombox_dsp::VoiceMode::Strong
+                        | boombox_dsp::VoiceMode::Isolate
+                        | boombox_dsp::VoiceMode::Target
                 )
             {
                 self.mic.expander.process(cleaned, params.mic.voice.strength)

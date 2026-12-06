@@ -252,6 +252,8 @@ pub struct TargetVoiceGate {
     lock_closed_for: u32,
     lock_gain: f32,
     lock_out: VecDeque<f32>,
+    /// Your own full-band audio, kept in step with the model's output.
+    lock_dry: VecDeque<f32>,
     lock_primed: bool,
     lock_starved: u32,
     lock_starved_logged: Option<Instant>,
@@ -304,6 +306,7 @@ impl TargetVoiceGate {
             lock_closed_for: u32::MAX,
             lock_gain: db_to_lin(-35.0),
             lock_out: VecDeque::with_capacity(LOCK_LOOKAHEAD * 4),
+            lock_dry: VecDeque::with_capacity(LOCK_LOOKAHEAD * 4),
             lock_primed: false,
             lock_starved: 0,
             lock_starved_logged: None,
@@ -753,6 +756,7 @@ impl TargetVoiceGate {
         self.lock_below = 0;
         self.lock_closed_for = u32::MAX;
         self.lock_out.clear();
+        self.lock_dry.clear();
         self.lock_inflight.store(false, Ordering::Relaxed);
     }
 
@@ -787,13 +791,26 @@ impl TargetVoiceGate {
         }
         if let Some(lock) = self.lock.as_mut() {
             for sample in input {
+                self.lock_dry.push_back(*sample);
                 if let Some(low) = self.lock_decimator.push_one(*sample) {
                     // A full ring means the engine is behind; it will skip ahead.
                     lock.send_sample(low);
                 }
             }
             while let Some(sample) = lock.pop_audio() {
+                // The model only decides when you are talking. What plays is your
+                // own full-band audio, swapped in sample for sample.
+                let before = self.lock_out.len();
                 self.lock_interpolator.push(sample, &mut self.lock_out);
+                let added = self.lock_out.len() - before;
+                self.lock_out.truncate(before);
+                for _ in 0..added {
+                    let dry = self.lock_dry.pop_front().unwrap_or(0.0);
+                    self.lock_out.push_back(dry);
+                }
+            }
+            while self.lock_dry.len() > LOCK_LOOKAHEAD * 4 {
+                self.lock_dry.pop_front();
             }
         }
         self.poll_responses();
@@ -811,7 +828,7 @@ impl TargetVoiceGate {
             self.lock_starved_logged = Some(Instant::now());
         }
         let attack = smooth_coeff(0.010, SAMPLE_RATE);
-        let release = smooth_coeff(0.040, SAMPLE_RATE);
+        let release = smooth_coeff(0.120, SAMPLE_RATE);
         let target = if self.lock_open {
             1.0
         } else {
@@ -854,7 +871,7 @@ impl TargetVoiceGate {
         } else {
             (self.threshold * 0.55).clamp(0.14, 0.5)
         };
-        let close_at = (self.threshold * 0.4).clamp(0.08, 0.35);
+        let close_at = (self.threshold * 0.25).clamp(0.05, 0.22);
         if !self.lock_open {
             if score >= open_at {
                 self.lock_open = true;
@@ -862,7 +879,7 @@ impl TargetVoiceGate {
             }
         } else if score < close_at {
             self.lock_below += 1;
-            if self.lock_below >= 3 {
+            if self.lock_below >= 6 {
                 self.lock_open = false;
                 self.lock_closed_for = 0;
             }
