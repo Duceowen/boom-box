@@ -1820,6 +1820,7 @@ fn init_tray(ctx: egui::Context) -> Option<TrayState> {
     TrayIconEvent::set_event_handler(Some(move |event| {
         if matches!(event, TrayIconEvent::Click { .. } | TrayIconEvent::DoubleClick { .. }) {
             ctx_click.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx_click.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx_click.send_viewport_cmd(egui::ViewportCommand::Focus);
             ctx_click.request_repaint();
         }
@@ -1827,6 +1828,7 @@ fn init_tray(ctx: egui::Context) -> Option<TrayState> {
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         if event.id == show_id {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             ctx.request_repaint();
         } else if event.id == quit_id {
@@ -1834,6 +1836,7 @@ fn init_tray(ctx: egui::Context) -> Option<TrayState> {
             // A hidden window does not run its update loop, so the flag alone is
             // never read. Wake the window, and exit anyway if it does not close.
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.request_repaint();
             std::thread::spawn(|| {
                 std::thread::sleep(std::time::Duration::from_millis(1500));

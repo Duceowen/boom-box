@@ -51,6 +51,11 @@ Usage: BoomBox [--background] [--console] [--headless]
         Ok(lock) => lock,
         Err(err) => {
             log::info!("{err}");
+            // Starting it again should bring the running window forward.
+            #[cfg(windows)]
+            if !args.iter().any(|arg| arg == "--background") {
+                raise_existing_window();
+            }
             return Ok(());
         }
     };
@@ -148,6 +153,25 @@ fn write_console(text: &str) {
         let _ = file.write_all(text.as_bytes());
         let _ = file.write_all(b"\r\n");
         let _ = file.flush();
+    }
+}
+
+#[cfg(windows)]
+fn raise_existing_window() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> isize;
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+    }
+    let title: Vec<u16> = "Boom-Box\0".encode_utf16().collect();
+    // SAFETY: plain Win32 calls with a valid null-terminated title.
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if hwnd != 0 {
+            ShowWindow(hwnd, 9); // SW_RESTORE
+            SetForegroundWindow(hwnd);
+        }
     }
 }
 
