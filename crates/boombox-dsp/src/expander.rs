@@ -14,10 +14,10 @@ use crate::{db_to_lin, smooth_coeff};
 /// Never learn a speech level below this, so silence cannot drag the
 /// threshold down to the noise floor.
 const SPEECH_FLOOR: f32 = 0.02;
-/// Open when the signal is this fraction of the learned speech level (-15 dB).
-const OPEN_RATIO: f32 = 0.18;
-/// Close again below this fraction (-18 dB).
-const CLOSE_RATIO: f32 = 0.12;
+/// Open when the signal is this fraction of the learned speech level (-17 dB).
+const OPEN_RATIO: f32 = 0.14;
+/// Close again below this fraction (-21 dB).
+const CLOSE_RATIO: f32 = 0.09;
 
 pub struct AdaptiveExpander {
     env: f32,
@@ -42,13 +42,13 @@ impl AdaptiveExpander {
             gain: 1.0,
             open: true,
             hold_left: 0,
-            hold_samples: (0.120 * sample_rate) as u32,
+            hold_samples: (0.250 * sample_rate) as u32,
             env_attack: smooth_coeff(0.003, sample_rate),
             env_release: smooth_coeff(0.040, sample_rate),
             speech_rise: smooth_coeff(0.030, sample_rate),
             speech_fall: smooth_coeff(8.0, sample_rate),
             gain_attack: smooth_coeff(0.006, sample_rate),
-            gain_release: smooth_coeff(0.120, sample_rate),
+            gain_release: smooth_coeff(0.200, sample_rate),
         }
     }
 
@@ -61,7 +61,7 @@ impl AdaptiveExpander {
     }
 
     /// Gain for one sample. `level` is the absolute value of the cleaned
-    /// voice. `strength` is 0 to 1 and sets how deep the cut goes (6 to 24 dB).
+    /// voice. `strength` is 0 to 1 and sets how deep the cut goes (6 to 16 dB).
     pub fn gain_for(&mut self, level: f32, strength: f32) -> f32 {
         let level = if level.is_finite() { level.abs() } else { 0.0 };
         let coeff = if level > self.env { self.env_attack } else { self.env_release };
@@ -81,7 +81,7 @@ impl AdaptiveExpander {
             }
         }
 
-        let depth_db = 6.0 + strength.clamp(0.0, 1.0) * 18.0;
+        let depth_db = 6.0 + strength.clamp(0.0, 1.0) * 10.0;
         let target = if self.open { 1.0 } else { db_to_lin(-depth_db) };
         let coeff = if target > self.gain { self.gain_attack } else { self.gain_release };
         self.gain += (target - self.gain) * coeff;

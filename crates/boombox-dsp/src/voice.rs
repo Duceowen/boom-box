@@ -399,7 +399,7 @@ impl VoiceCleaner {
                 Ok(model) => {
                     let mut stream = hush_vani::HushStream::new(std::sync::Arc::new(model));
                     if self.strength < 0.98 {
-                        stream.set_atten_lim_db(Some((self.strength * 60.0).max(6.0)));
+                        stream.set_atten_lim_db(Some((self.strength * 45.0).max(6.0)));
                     }
                     self.isolate = Some(stream);
                 }
@@ -461,7 +461,7 @@ impl VoiceCleaner {
             return;
         };
         if self.strength < 0.98 {
-            model.set_atten_lim_db(Some((self.strength * 60.0).max(6.0)));
+            model.set_atten_lim_db(Some((self.strength * 45.0).max(6.0)));
         } else {
             model.set_atten_lim_db(None);
         }

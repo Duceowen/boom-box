@@ -987,7 +987,7 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                     };
                     ui.label(RichText::new(status).size(12.0).color(colors.text_muted));
                 });
-                ui.label(RichText::new("My voice keeps only speech matching your enrolled voice. It adds about 0.8 seconds of delay. Your profile stays on this computer.").size(11.0).color(colors.text_muted));
+                ui.label(RichText::new("My voice keeps only speech matching your enrolled voice. It adds about a quarter of a second of delay. Your profile stays on this computer.").size(11.0).color(colors.text_muted));
             }
             ui.horizontal(|ui| { ui.label(self.t("mic.strength")); let mut strength = self.config.mic.voice.strength; if ui.add(Slider::new(&mut strength, 0.0..=1.0)).changed() { self.config.mic.voice.strength = strength; self.push(); } });
             ui.horizontal(|ui| { ui.label(self.t("mic.input_gain")).on_hover_text(self.t("mic.input_gain.hint")); let mut boost = self.config.mic.input_gain_db; if ui.add(Slider::new(&mut boost, 0.0..=30.0).suffix(" dB")).on_hover_text(self.t("mic.input_gain.hint")).changed() { self.config.mic.input_gain_db = boost; self.push(); } });
@@ -1239,7 +1239,7 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                     EnrollStage::Intro => {
                         ui.label(RichText::new("Guided voice enrollment").size(16.0).strong());
                         ui.add_space(6.0);
-                        ui.label("My voice keeps only speech that matches your enrolled voice. It is useful in noisy rooms, but it adds about 0.8 seconds of delay to Discord.");
+                        ui.label("My voice keeps only speech that matches your enrolled voice. It is useful in noisy rooms, but it adds about a quarter of a second of delay to Discord.");
                         ui.add_space(4.0);
                         ui.label("The voice model runs only while this mode is selected. The voice profile is stored on this computer and is never uploaded.");
                         ui.add_space(4.0);

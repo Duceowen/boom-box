@@ -15,6 +15,9 @@ use crate::{db_to_lin, smooth_coeff, VoiceMode, VoiceParams, SAMPLE_RATE};
 const MODEL_BYTES: u64 = 26_530_309;
 const EMBEDDING_DIM: usize = 256;
 const WINDOW: usize = 12_000;
+/// A decision every 200 ms (16 kHz samples). Each one looks at the most recent
+/// WINDOW of audio, so the held audio is 200 ms instead of the whole window.
+const HOP: usize = 3_200;
 const ENROLL_WINDOW: usize = 8_000;
 const ENROLL_SAMPLES: usize = 3;
 const ENROLL_TIMEOUT: Duration = Duration::from_secs(45);
@@ -215,6 +218,7 @@ pub struct TargetVoiceGate {
     downsample: [f32; 3],
     downsample_count: usize,
     next_id: u64,
+    hop_count: usize,
     pending: VecDeque<PendingChunk>,
     ready: VecDeque<f32>,
     gain: f32,
@@ -249,6 +253,7 @@ impl TargetVoiceGate {
             downsample: [0.0; 3],
             downsample_count: 0,
             next_id: 0,
+            hop_count: 0,
             pending: VecDeque::with_capacity(4),
             ready: VecDeque::with_capacity(WINDOW * 3 * 2),
             gain: 1.0,
@@ -439,6 +444,7 @@ impl TargetVoiceGate {
         self.input_chunk.clear();
         self.analysis_chunk.clear();
         self.downsample_count = 0;
+        self.hop_count = 0;
         self.next_id = self.next_id.wrapping_add(1);
         while let Some(chunk) = self.pending.pop_front() {
             self.ready.extend(chunk.samples);
@@ -490,8 +496,14 @@ impl TargetVoiceGate {
         } else {
             self.input_chunk.push(sample);
             self.analysis_chunk.push(value);
-            if self.analysis_chunk.len() == WINDOW {
-                let window = std::mem::take(&mut self.analysis_chunk);
+            self.hop_count += 1;
+            if self.analysis_chunk.len() > WINDOW {
+                let extra = self.analysis_chunk.len() - WINDOW;
+                self.analysis_chunk.drain(..extra);
+            }
+            if self.hop_count >= HOP {
+                self.hop_count = 0;
+                let window = self.analysis_chunk.clone();
                 let samples = std::mem::take(&mut self.input_chunk);
                 let id = self.next_id;
                 self.next_id = self.next_id.wrapping_add(1);
