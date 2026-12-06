@@ -1061,6 +1061,36 @@ pub fn config_path() -> PathBuf {
     config_dir().join("config.json")
 }
 
+/// The settings file from before the Boom-Box rename (`%APPDATA%\Keel` on Windows).
+pub fn legacy_config_path() -> PathBuf {
+    if let Some(dir) = env_path("XDG_CONFIG_HOME") {
+        return dir.join("keel").join("config.json");
+    }
+    if cfg!(windows) {
+        if let Some(dir) = env_path("APPDATA") {
+            return dir.join("Keel").join("config.json");
+        }
+    }
+    home_dir().join(".config").join("keel").join("config.json")
+}
+
+/// Copies an old settings file to `new` when `new` does not exist yet. The old
+/// file is kept. Returns true when a copy was made.
+pub fn copy_legacy_config(old: &std::path::Path, new: &std::path::Path) -> std::io::Result<bool> {
+    if new.exists() || !old.is_file() {
+        return Ok(false);
+    }
+    if let Some(parent) = new.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::copy(old, new)?;
+    Ok(true)
+}
+
+/// Brings the pre-rename settings over to the Boom-Box location on first run.
+pub fn migrate_legacy_config() -> std::io::Result<bool> {
+    copy_legacy_config(&legacy_config_path(), &config_path())
+}
 pub fn state_dir() -> PathBuf {
     if let Some(dir) = env_path("XDG_STATE_HOME") {
         return dir.join("boombox");
@@ -1721,3 +1751,23 @@ mod tests {
         assert_eq!(linux, std::path::PathBuf::from("/home/a/.local/state/boombox"));
     }
 }
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[test]
+    fn old_keel_settings_are_copied_once_and_never_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("keel").join("config.json");
+        let new = dir.path().join("boombox").join("config.json");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, b"{\"mic\":{}}").unwrap();
+        assert!(copy_legacy_config(&old, &new).unwrap());
+        assert_eq!(std::fs::read(&new).unwrap(), b"{\"mic\":{}}");
+        std::fs::write(&new, b"newer").unwrap();
+        assert!(!copy_legacy_config(&old, &new).unwrap());
+        assert_eq!(std::fs::read(&new).unwrap(), b"newer");
+        assert!(old.exists());
+    }
+}

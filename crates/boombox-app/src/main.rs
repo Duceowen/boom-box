@@ -19,6 +19,11 @@ use boombox_config::Config;
 use ui::BoomBoxApp;
 
 fn main() -> eframe::Result {
+    match boombox_config::migrate_legacy_config() {
+        Ok(true) => log::info!("copied settings from the old Keel folder"),
+        Ok(false) => {}
+        Err(err) => log::warn!("could not copy the old Keel settings: {err}"),
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let help = args.iter().any(|arg| arg == "--help" || arg == "-h");
     let console = args.iter().any(|arg| arg == "--console");
