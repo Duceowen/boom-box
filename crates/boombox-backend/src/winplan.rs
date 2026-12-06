@@ -57,6 +57,10 @@ const CLOCK_REPRIME_FRAMES: usize = 96;
 const CLOCK_MAX_DRIFT: f64 = 0.005;
 const CLOCK_DRIFT_GAIN: f64 = 0.0025;
 const CLOCK_DEADBAND_FRAMES: isize = 16;
+// Gap concealment: when the source runs dry, keep playing a short loop of what
+// was just heard and fade it out.
+const CONCEAL_HISTORY: usize = 512;
+const CONCEAL_LOOP: usize = 240;
 
 pub struct ClockBuffer {
     consumer: Consumer<f32>,
@@ -72,6 +76,9 @@ pub struct ClockBuffer {
     underruns: u64,
     drops: u64,
     drift_enabled: bool,
+    history: [[f32; 2]; CONCEAL_HISTORY],
+    history_at: usize,
+    tail_total: u32,
 }
 
 impl ClockBuffer {
@@ -90,6 +97,9 @@ impl ClockBuffer {
             underruns: 0,
             drops: 0,
             drift_enabled,
+            history: [[0.0; 2]; CONCEAL_HISTORY],
+            history_at: 0,
+            tail_total: 0,
         }
     }
 
@@ -212,10 +222,15 @@ impl ClockBuffer {
             if self.exhausted {
                 if self.tail_left == 0 {
                     self.tail_left = CLOCK_TAIL_FRAMES;
+                    self.tail_total = 0;
                 }
                 let gain = self.tail_left as f32 / CLOCK_TAIL_FRAMES as f32;
-                output[written * 2] = self.last_output[0] * gain;
-                output[written * 2 + 1] = self.last_output[1] * gain;
+                let start = self.history_at + CONCEAL_HISTORY - CONCEAL_LOOP;
+                let slot = (start + (self.tail_total as usize % CONCEAL_LOOP)) % CONCEAL_HISTORY;
+                let held = self.history[slot];
+                output[written * 2] = held[0] * gain;
+                output[written * 2 + 1] = held[1] * gain;
+                self.tail_total += 1;
                 written += 1;
                 self.tail_left -= 1;
                 if self.tail_left == 0 {
@@ -228,6 +243,8 @@ impl ClockBuffer {
             let right = self.current[1] + (self.next[1] - self.current[1]) * t;
             output[written * 2] = left;
             output[written * 2 + 1] = right;
+            self.history[self.history_at] = [left, right];
+            self.history_at = (self.history_at + 1) % CONCEAL_HISTORY;
             self.last_output = [left, right];
             written += 1;
             self.position += self.ratio;

@@ -27,7 +27,7 @@ const ENROLL_SAMPLES: usize = 6;
 /// Voice Lock checks who is talking every 100 ms (16 kHz samples).
 /// Output runs this far behind (48 kHz samples, 160 ms) so a decision can reach
 /// speech that was already said when the check finishes.
-const LOCK_LOOKAHEAD: usize = 7_680;
+const LOCK_LOOKAHEAD: usize = 4_800;
 const ENROLL_TIMEOUT: Duration = Duration::from_secs(45);
 const MIN_CONSISTENCY: f32 = 0.20;
 
