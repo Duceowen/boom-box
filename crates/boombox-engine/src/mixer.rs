@@ -201,14 +201,20 @@ struct MicChain {
 
 /// Brings a quiet microphone up to the level the voice models expect, before
 /// they run. A headset that peaks around -40 dBFS looks like noise to a
-/// noise model, which then removes the voice along with the room. The gain
-/// only moves while speech-sized sound is present, so the room is not turned
-/// up in the pauses.
+/// noise model, which then removes the voice along with the room.
+///
+/// The gain follows how loud the person usually talks, learned slowly over
+/// many seconds, and not the loudness of each word. That keeps a whisper quiet
+/// and a shout loud. The gain only moves while speech-sized sound is present,
+/// so the room is not turned up in the pauses.
 struct PreGain {
     env: f32,
+    reference: f32,
     gain: f32,
     attack: f32,
     release: f32,
+    ref_rise: f32,
+    ref_fall: f32,
     up: f32,
     down: f32,
 }
@@ -217,11 +223,14 @@ impl PreGain {
     fn new(sample_rate: f32) -> Self {
         Self {
             env: 0.0,
+            reference: 0.0,
             gain: 1.0,
             attack: smooth_coeff(0.005, sample_rate),
             release: smooth_coeff(0.150, sample_rate),
-            up: smooth_coeff(1.500, sample_rate),
-            down: smooth_coeff(0.050, sample_rate),
+            ref_rise: smooth_coeff(0.400, sample_rate),
+            ref_fall: smooth_coeff(20.0, sample_rate),
+            up: smooth_coeff(2.000, sample_rate),
+            down: smooth_coeff(0.200, sample_rate),
         }
     }
 
@@ -231,8 +240,10 @@ impl PreGain {
         self.env += (level - self.env) * coeff;
         // Speech-sized sound only. -50 dBFS and below is room and hiss.
         if self.env > 0.003 {
-            // Peaks land near -18 dBFS, with at most +30 dB of lift.
-            let desired = (0.12 / self.env).clamp(1.0, db_to_lin(30.0));
+            let coeff = if self.env > self.reference { self.ref_rise } else { self.ref_fall };
+            self.reference += (self.env - self.reference) * coeff;
+            // Usual speech peaks land near -18 dBFS, with at most +30 dB of lift.
+            let desired = (0.12 / self.reference.max(1.0e-4)).clamp(1.0, db_to_lin(30.0));
             let coeff = if desired < self.gain { self.down } else { self.up };
             self.gain += (desired - self.gain) * coeff;
         }
@@ -631,26 +642,23 @@ impl Mixer {
             // Compressor follows the cleaned voice, not the raw room, so it does
             // not stack a second cut on top of the model.
             let comp = self.mic.compressor.gain_for(cleaned.abs());
-            // Isolating modes also learn the voice level and turn down breathing,
-            // key clicks and quiet room sound well under it.
-            let expand = if matches!(
+            // Isolating modes learn the voice level and turn down breathing,
+            // key clicks and quiet room sound well under it (10 ms look-ahead).
+            let cleaned = if matches!(
                 params.mic.voice.mode,
                 boombox_dsp::VoiceMode::Isolate | boombox_dsp::VoiceMode::Target
             ) {
-                self.mic
-                    .expander
-                    .gain_for(cleaned.abs(), params.mic.voice.strength)
+                self.mic.expander.process(cleaned, params.mic.voice.strength)
             } else {
-                1.0
+                cleaned
             };
-            let leveled = if level_voice {
-                self.mic.leveler.gain_for(cleaned.abs(), gate > 0.5 && expand > 0.5)
-            } else {
-                1.0
-            };
+            // The pre-gain already sets the level. A second leveler on top made
+            // whispers as loud as speech, so it is not applied.
+            let _ = level_voice;
+            let leveled = 1.0f32;
             let (left, right) = self.mic.eq.process_pair(
-                cleaned * gate * comp * leveled * expand,
-                cleaned * gate * comp * leveled * expand,
+                cleaned * gate * comp * leveled,
+                cleaned * gate * comp * leveled,
             );
             self.mic.gain += (mic_target - self.mic.gain) * self.gain_coeff;
             let left = safety_limit(left * self.mic.gain);
@@ -1087,29 +1095,37 @@ mod pregain_tests {
             .collect()
     }
 
+    fn settle(pre: &mut PreGain, amp: f32, seconds: usize) -> f32 {
+        let mut last = 1.0;
+        for s in tone(amp, 48_000 * seconds) {
+            last = pre.gain_for(s);
+        }
+        last
+    }
+
     #[test]
     fn a_quiet_voice_is_lifted_and_room_noise_is_not() {
         let mut pre = PreGain::new(SAMPLE_RATE);
-        let mut last = 1.0;
-        for s in tone(0.012, 192_000) {
-            last = pre.gain_for(s);
-        }
+        let last = settle(&mut pre, 0.012, 8);
         assert!(last > 6.0, "quiet voice only lifted {last}x");
         let mut quiet = PreGain::new(SAMPLE_RATE);
-        let mut gain = 1.0;
-        for s in tone(0.0008, 96_000) {
-            gain = quiet.gain_for(s);
-        }
+        let gain = settle(&mut quiet, 0.0008, 2);
         assert!((gain - 1.0).abs() < 0.01, "room noise was lifted {gain}x");
     }
 
     #[test]
     fn a_loud_voice_is_left_alone() {
         let mut pre = PreGain::new(SAMPLE_RATE);
-        let mut last = 1.0;
-        for s in tone(0.4, 96_000) {
-            last = pre.gain_for(s);
-        }
+        let last = settle(&mut pre, 0.4, 2);
         assert!((last - 1.0).abs() < 0.01, "loud voice was changed to {last}x");
+    }
+
+    #[test]
+    fn a_whisper_stays_quieter_than_normal_speech() {
+        let mut pre = PreGain::new(SAMPLE_RATE);
+        let normal = settle(&mut pre, 0.012, 8);
+        // A whisper about 14 dB under speech. The lift must not chase it.
+        let whisper = settle(&mut pre, 0.0024, 3);
+        assert!(whisper < normal * 1.3, "whisper was lifted from {normal}x to {whisper}x");
     }
 }
