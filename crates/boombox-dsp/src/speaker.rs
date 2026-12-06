@@ -10,6 +10,7 @@ use ort::session::{builder::GraphOptimizationLevel, Session};
 use ort::value::Tensor;
 use realfft::RealFftPlanner;
 
+use crate::voxlock::{self, Decimator, Interpolator, VoxLock, VoxLockEvent};
 use crate::{db_to_lin, smooth_coeff, VoiceMode, VoiceParams, SAMPLE_RATE};
 
 const MODEL_BYTES: u64 = 26_530_309;
@@ -19,7 +20,13 @@ const WINDOW: usize = 12_000;
 /// WINDOW of audio, so the held audio is 200 ms instead of the whole window.
 const HOP: usize = 3_200;
 const ENROLL_WINDOW: usize = 8_000;
-const ENROLL_SAMPLES: usize = 3;
+/// Six half-second samples make the three seconds of voice that Voice Lock needs.
+const ENROLL_SAMPLES: usize = 6;
+/// Voice Lock checks who is talking every 100 ms (16 kHz samples).
+const LOCK_HOP: usize = 1_600;
+/// Output runs this far behind (48 kHz samples, 160 ms) so a decision can reach
+/// speech that was already said when the check finishes.
+const LOCK_LOOKAHEAD: usize = 7_680;
 const ENROLL_TIMEOUT: Duration = Duration::from_secs(45);
 const MIN_CONSISTENCY: f32 = 0.20;
 
@@ -78,9 +85,7 @@ impl SpeakerModel {
                 std::env::set_var("OMP_NUM_THREADS", "1");
             }
         }
-        ort::init_from(runtime)
-            .map_err(|err| format!("could not load ONNX Runtime: {err}"))?
-            .commit();
+        voxlock::init_ort(runtime)?;
         let session = Session::builder()
             .and_then(|builder| {
                 builder
@@ -188,10 +193,11 @@ fn worker(
                 profile,
             } => {
                 let result = speaker.embed(&window).map(|embedding| {
+                    // -2 means there was too little speech to judge.
                     embedding
                         .as_ref()
                         .map(|value| cosine(&profile, value))
-                        .unwrap_or(0.0)
+                        .unwrap_or(-2.0)
                 });
                 let _ = responses.send(Response::Analysis { id, result });
             }
@@ -233,6 +239,22 @@ pub struct TargetVoiceGate {
     enrollment_rejected: usize,
     enrollment_started: Option<Instant>,
     enrollment_peak: f32,
+    lock_reference: Option<Vec<f32>>,
+    lock: Option<VoxLock>,
+    lock_ready: bool,
+    lock_failed_at: Option<Instant>,
+    lock_decimator: Decimator,
+    lock_interpolator: Interpolator,
+    lock_analysis: Vec<f32>,
+    lock_hop: usize,
+    lock_inflight: Option<u64>,
+    lock_open: bool,
+    lock_below: u32,
+    lock_gain: f32,
+    lock_out: VecDeque<f32>,
+    lock_primed: bool,
+    enrollment_windows: VecDeque<Vec<f32>>,
+    enrollment_audio: Vec<f32>,
 }
 
 impl TargetVoiceGate {
@@ -268,6 +290,22 @@ impl TargetVoiceGate {
             enrollment_rejected: 0,
             enrollment_started: None,
             enrollment_peak: 0.0,
+            lock_reference: None,
+            lock: None,
+            lock_ready: false,
+            lock_failed_at: None,
+            lock_decimator: Decimator::new(),
+            lock_interpolator: Interpolator::new(),
+            lock_analysis: Vec::with_capacity(WINDOW),
+            lock_hop: 0,
+            lock_inflight: None,
+            lock_open: false,
+            lock_below: 0,
+            lock_gain: db_to_lin(-35.0),
+            lock_out: VecDeque::with_capacity(LOCK_LOOKAHEAD * 2),
+            lock_primed: false,
+            enrollment_windows: VecDeque::new(),
+            enrollment_audio: Vec::new(),
         }
     }
 
@@ -278,6 +316,9 @@ impl TargetVoiceGate {
         if enabled != self.enabled {
             self.enabled = enabled;
             self.reset_analysis();
+            if !enabled {
+                self.drop_lock();
+            }
             if !enabled && !self.enrolling {
                 self.stop_worker();
             }
@@ -286,6 +327,7 @@ impl TargetVoiceGate {
         self.strength = strength;
         if enabled && self.profile.is_some() {
             self.ensure_worker();
+            self.ensure_lock();
             if self.status.is_empty() {
                 self.status = "Target voice ready".into();
             }
@@ -295,14 +337,24 @@ impl TargetVoiceGate {
     }
 
     pub fn set_profile(&mut self, profile: &[f32]) {
-        let normalized = normalize(profile.to_vec());
-        let changed = normalized != self.profile;
+        // A profile is the 256 numbers of the voiceprint, optionally followed by
+        // three seconds of the voice for Voice Lock.
+        let reference = unpack_reference(profile);
+        let voiceprint = profile.get(..EMBEDDING_DIM).unwrap_or(profile);
+        let normalized = normalize(voiceprint.to_vec());
+        let reference_changed = reference != self.lock_reference;
+        if reference_changed {
+            self.lock_reference = reference;
+            self.drop_lock();
+        }
+        let changed = normalized != self.profile || reference_changed;
         self.profile = normalized;
         if changed {
             self.reset_analysis();
             if self.enabled && self.profile.is_some() {
                 self.status = "Target voice ready".into();
                 self.ensure_worker();
+                self.ensure_lock();
             } else if self.enabled {
                 self.status = "Enroll your voice first".into();
                 if !self.enrolling {
@@ -337,6 +389,12 @@ impl TargetVoiceGate {
             output.copy_from_slice(input);
             return;
         }
+        if self.lock.is_none() && self.lock_reference.is_some() {
+            self.ensure_lock();
+        }
+        if self.lock.is_some() && self.process_lock(input, output) {
+            return;
+        }
         for sample in input {
             self.accept_sample(*sample, false);
         }
@@ -355,12 +413,15 @@ impl TargetVoiceGate {
         self.enrollment_pending = 0;
         self.enrollment_embeddings.clear();
         self.enrollment_result = None;
+        self.enrollment_windows.clear();
+        self.enrollment_audio.clear();
+        self.drop_lock();
         self.enrollment_active = true;
         self.enrollment_good = 0;
         self.enrollment_rejected = 0;
         self.enrollment_started = Some(Instant::now());
         self.enrollment_peak = 0.0;
-        self.status = "Listening… say something normally (0/3 good samples)".into();
+        self.status = format!("Listening… say something normally (0/{ENROLL_SAMPLES} good samples)");
         self.ensure_worker();
     }
 
@@ -402,7 +463,8 @@ impl TargetVoiceGate {
     pub fn take_enrollment(&mut self) -> Option<Result<Vec<f32>, String>> {
         let result = self.enrollment_result.take();
         if let Some(Ok(profile)) = result.as_ref() {
-            self.profile = Some(profile.clone());
+            let packed = profile.clone();
+            self.set_profile(&packed);
             self.status = "Voice enrolled".into();
         }
         result
@@ -451,6 +513,9 @@ impl TargetVoiceGate {
         }
         self.ready.clear();
         self.gain = 1.0;
+        self.lock_analysis.clear();
+        self.lock_hop = 0;
+        self.lock_inflight = None;
     }
 
     fn accept_sample(&mut self, sample: f32, enrolling: bool) {
@@ -479,9 +544,16 @@ impl TargetVoiceGate {
                 } else if self
                     .commands
                     .as_ref()
-                    .and_then(|sender| sender.send(Command::Enroll { window }).ok())
+                    .and_then(|sender| {
+                        sender
+                            .send(Command::Enroll {
+                                window: window.clone(),
+                            })
+                            .ok()
+                    })
                     .is_some()
                 {
+                    self.enrollment_windows.push_back(window);
                     self.enrollment_pending += 1;
                     let collected = self.enrollment_good + self.enrollment_pending;
                     let step = collected.min(ENROLL_SAMPLES);
@@ -543,6 +615,14 @@ impl TargetVoiceGate {
         loop {
             match responses.try_recv() {
                 Ok(Response::Analysis { id, result }) => {
+                    if self.lock_inflight == Some(id) {
+                        self.lock_inflight = None;
+                        match result {
+                            Ok(score) => self.lock_decide(score),
+                            Err(err) => self.status = err,
+                        }
+                        continue;
+                    }
                     let Some(index) = self.pending.iter().position(|chunk| chunk.id == id) else {
                         continue;
                     };
@@ -568,6 +648,9 @@ impl TargetVoiceGate {
                     self.enrollment_pending = self.enrollment_pending.saturating_sub(1);
                     match result {
                         Ok(Some(embedding)) => {
+                            if let Some(window) = self.enrollment_windows.pop_front() {
+                                self.enrollment_audio.extend(window);
+                            }
                             self.enrollment_embeddings.push(embedding);
                             self.enrollment_good = self.enrollment_embeddings.len();
                             let step = self.enrollment_good.min(ENROLL_SAMPLES);
@@ -579,6 +662,7 @@ impl TargetVoiceGate {
                             }
                         }
                         Ok(None) => {
+                            self.enrollment_windows.pop_front();
                             self.enrollment_rejected += 1;
                             self.status = format!(
                                 "Could not hear a clear voice there. {} good, {} skipped. Keep talking.",
@@ -606,6 +690,170 @@ impl TargetVoiceGate {
         }
     }
 
+    /// True while Voice Lock is cleaning the microphone, so the mixer can skip
+    /// the older cleaners.
+    pub fn lock_active(&self) -> bool {
+        self.enabled && !self.enrolling && self.lock.is_some() && self.lock_ready
+    }
+
+    fn ensure_lock(&mut self) {
+        if self.lock.is_some() || self.enrolling || !self.enabled {
+            return;
+        }
+        let Some(reference) = self.lock_reference.clone() else {
+            return;
+        };
+        if self
+            .lock_failed_at
+            .map(|at| at.elapsed() < Duration::from_secs(5))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        self.lock = Some(VoxLock::start(
+            voxlock::default_dir(),
+            self.runtime.clone(),
+            reference,
+        ));
+        self.lock_ready = false;
+        self.lock_primed = false;
+        self.status = "Starting Voice Lock…".into();
+    }
+
+    fn drop_lock(&mut self) {
+        self.lock = None;
+        self.lock_ready = false;
+        self.lock_primed = false;
+        self.lock_open = false;
+        self.lock_below = 0;
+        self.lock_out.clear();
+        self.lock_analysis.clear();
+        self.lock_inflight = None;
+        self.lock_hop = 0;
+    }
+
+    /// Voice Lock path. Returns false when it just stopped, so the caller can
+    /// fall back to the basic voice gate for this block.
+    fn process_lock(&mut self, input: &[f32], output: &mut [f32]) -> bool {
+        loop {
+            let event = self.lock.as_ref().and_then(|lock| lock.try_event());
+            match event {
+                Some(VoxLockEvent::Ready) => {
+                    self.lock_ready = true;
+                    self.status = "Voice Lock active".into();
+                }
+                Some(VoxLockEvent::Failed(err)) => {
+                    self.status =
+                        format!("Voice Lock is unavailable ({err}). Using the basic voice gate.");
+                    self.lock_failed_at = Some(Instant::now());
+                    self.drop_lock();
+                    return false;
+                }
+                Some(VoxLockEvent::Audio(audio)) => self.lock_take_audio(&audio),
+                None => break,
+            }
+        }
+        if !self.lock_ready {
+            output.copy_from_slice(input);
+            return true;
+        }
+        if !self.lock_primed {
+            self.lock_primed = true;
+            self.lock_out
+                .extend(std::iter::repeat(0.0).take(LOCK_LOOKAHEAD));
+        }
+        let mut chunk = Vec::with_capacity(input.len() / 3 + 1);
+        for sample in input {
+            self.lock_decimator.push(*sample, &mut chunk);
+        }
+        if !chunk.is_empty() {
+            if let Some(lock) = self.lock.as_ref() {
+                lock.send(chunk);
+            }
+        }
+        self.poll_responses();
+        let attack = smooth_coeff(0.010, SAMPLE_RATE);
+        let release = smooth_coeff(0.040, SAMPLE_RATE);
+        let target = if self.lock_open {
+            1.0
+        } else {
+            db_to_lin(-35.0)
+        };
+        for out in output.iter_mut() {
+            let sample = self.lock_out.pop_front().unwrap_or(0.0);
+            let coeff = if target > self.lock_gain {
+                attack
+            } else {
+                release
+            };
+            self.lock_gain += (target - self.lock_gain) * coeff;
+            *out = sample * self.lock_gain;
+        }
+        true
+    }
+
+    fn lock_take_audio(&mut self, audio: &[f32]) {
+        for sample in audio {
+            self.lock_interpolator
+                .push(*sample, &mut self.lock_out);
+        }
+        self.lock_analysis.extend_from_slice(audio);
+        if self.lock_analysis.len() > WINDOW {
+            let extra = self.lock_analysis.len() - WINDOW;
+            self.lock_analysis.drain(..extra);
+        }
+        self.lock_hop += audio.len();
+        if self.lock_hop >= LOCK_HOP && self.lock_inflight.is_none() {
+            self.lock_hop = 0;
+            let Some(profile) = self.profile.clone() else {
+                return;
+            };
+            let id = self.next_id;
+            self.next_id = self.next_id.wrapping_add(1);
+            let window = self.lock_analysis.clone();
+            let sent = self
+                .commands
+                .as_ref()
+                .and_then(|sender| {
+                    sender
+                        .send(Command::Analyze {
+                            id,
+                            window,
+                            profile,
+                        })
+                        .ok()
+                })
+                .is_some();
+            if sent {
+                self.lock_inflight = Some(id);
+            }
+        }
+    }
+
+    /// Decide whether the cleaned audio is the enrolled voice. The gate opens on
+    /// one good score and closes after three weak ones in a row (0.3 s).
+    fn lock_decide(&mut self, score: f32) {
+        if score <= -1.5 {
+            // Too little speech to judge. Silence has nothing to let through.
+            return;
+        }
+        let open_at = (self.threshold * 0.7).clamp(0.14, 0.6);
+        let close_at = (self.threshold * 0.45).clamp(0.08, 0.4);
+        if !self.lock_open {
+            if score >= open_at {
+                self.lock_open = true;
+                self.lock_below = 0;
+            }
+        } else if score < close_at {
+            self.lock_below += 1;
+            if self.lock_below >= 3 {
+                self.lock_open = false;
+            }
+        } else {
+            self.lock_below = 0;
+        }
+    }
+
     fn finish_enrollment(&mut self) {
         let consistency = consistency(&self.enrollment_embeddings);
         let Some(profile) = robust_centroid(&self.enrollment_embeddings) else {
@@ -622,6 +870,16 @@ impl TargetVoiceGate {
             );
         } else {
             self.status = format!("Voice profile ready (match {:.2}).", consistency);
+        }
+        // Keep three seconds of the voice with the voiceprint, as whole-number
+        // samples, so Voice Lock can learn who to keep.
+        let mut profile = profile;
+        if self.enrollment_audio.len() >= voxlock::REFERENCE_SAMPLES {
+            profile.extend(
+                self.enrollment_audio[..voxlock::REFERENCE_SAMPLES]
+                    .iter()
+                    .map(|sample| (sample.clamp(-1.0, 1.0) * 32_767.0).round()),
+            );
         }
         self.enrolling = false;
         self.enrollment_active = false;
@@ -646,6 +904,20 @@ impl Default for TargetVoiceGate {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn unpack_reference(profile: &[f32]) -> Option<Vec<f32>> {
+    if profile.len() != EMBEDDING_DIM + voxlock::REFERENCE_SAMPLES
+        || profile.iter().any(|value| !value.is_finite())
+    {
+        return None;
+    }
+    Some(
+        profile[EMBEDDING_DIM..]
+            .iter()
+            .map(|value| value / 32_767.0)
+            .collect(),
+    )
 }
 
 fn apply_gain(samples: &mut [f32], gain: &mut f32, target: f32) {

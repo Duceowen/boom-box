@@ -45,6 +45,13 @@ def main() -> int:
             ROOT / "assets" / "models" / "voxceleb_resnet34_LM.onnx",
             "models/voxceleb_resnet34_LM.onnx",
         ),
+        (ROOT / "assets" / "models" / "voxlock" / "enroll.onnx", "models/voxlock/enroll.onnx"),
+        (
+            ROOT / "assets" / "models" / "voxlock" / "chunk_int8.onnx",
+            "models/voxlock/chunk_int8.onnx",
+        ),
+        (ROOT / "assets" / "models" / "voxlock" / "LICENSE", "models/voxlock/LICENSE"),
+        (ROOT / "assets" / "models" / "voxlock" / "NOTICE", "models/voxlock/NOTICE"),
         (ROOT / "packaging" / "windows" / "runtime" / "onnxruntime.dll", "onnxruntime.dll"),
         (
             ROOT / "packaging" / "windows" / "runtime" / "onnxruntime_providers_shared.dll",

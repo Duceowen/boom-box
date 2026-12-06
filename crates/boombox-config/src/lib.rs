@@ -454,20 +454,22 @@ impl Config {
         self.mic.voice.target_threshold = self.mic.voice.target_threshold.clamp(0.2, 0.8);
         let had_profile = !self.mic.voice_profile.is_empty();
         self.mic.voice_profile.retain(|value| value.is_finite());
-        if self.mic.voice_profile.len() != 256 {
+        // 256 numbers of voiceprint, optionally followed by three seconds of
+        // voice (48,000 samples) for Voice Lock.
+        if self.mic.voice_profile.len() != 256 && self.mic.voice_profile.len() != 256 + 48_000 {
             // Keep the saved data instead of deleting it. The UI marks it as
             // needing repair, and enrollment can replace it later.
             self.mic.voice_profile_invalid = had_profile;
         } else {
             let norm = self
                 .mic
-                .voice_profile
+                .voice_profile[..256]
                 .iter()
                 .map(|value| value * value)
                 .sum::<f32>()
                 .sqrt();
             if norm > 1.0e-6 {
-                for value in &mut self.mic.voice_profile {
+                for value in &mut self.mic.voice_profile[..256] {
                     *value /= norm;
                 }
                 self.mic.voice_profile_invalid = false;

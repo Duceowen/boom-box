@@ -629,10 +629,17 @@ impl Mixer {
         self.mic
             .target
             .process(&self.mic.mono[..frames], &mut self.mic.targeted[..frames]);
-        self.mic.voice.process(
-            &self.mic.targeted[..frames],
-            &mut self.mic.cleaned[..frames],
-        );
+        // Voice Lock has already isolated the voice and gated everyone else,
+        // so the older cleaners stay out of its way.
+        let lock_on = self.mic.target.lock_active();
+        if lock_on {
+            self.mic.cleaned[..frames].copy_from_slice(&self.mic.targeted[..frames]);
+        } else {
+            self.mic.voice.process(
+                &self.mic.targeted[..frames],
+                &mut self.mic.cleaned[..frames],
+            );
+        }
 
         for frame in 0..frames {
             let i = frame * 2;
@@ -644,10 +651,12 @@ impl Mixer {
             let comp = self.mic.compressor.gain_for(cleaned.abs());
             // Isolating modes learn the voice level and turn down breathing,
             // key clicks and quiet room sound well under it (10 ms look-ahead).
-            let cleaned = if matches!(
-                params.mic.voice.mode,
-                boombox_dsp::VoiceMode::Isolate | boombox_dsp::VoiceMode::Target
-            ) {
+            let cleaned = if !lock_on
+                && matches!(
+                    params.mic.voice.mode,
+                    boombox_dsp::VoiceMode::Isolate | boombox_dsp::VoiceMode::Target
+                )
+            {
                 self.mic.expander.process(cleaned, params.mic.voice.strength)
             } else {
                 cleaned

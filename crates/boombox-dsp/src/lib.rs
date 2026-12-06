@@ -19,6 +19,7 @@ mod speaker;
 mod spectrum;
 mod suppressor;
 mod voice;
+mod voxlock;
 
 pub use biquad::{Biquad, FilterKind};
 pub use dynamics::{AutoLeveler, Compressor, CompressorParams, Gate, GateParams};
