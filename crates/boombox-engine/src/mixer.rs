@@ -196,6 +196,8 @@ struct MicChain {
     leveler: Leveler,
     pregain: PreGain,
     expander: boombox_dsp::AdaptiveExpander,
+    /// Dips the sound for a few ms when a key click lands.
+    declick: boombox_dsp::Declick,
     /// Keeps the boosted voice from overloading the cleaner on loud words.
     pre_limit: f32,
     eq: StereoEq,
@@ -359,6 +361,7 @@ impl Mixer {
                 leveler: Leveler::new(SAMPLE_RATE),
                 pregain: PreGain::new(SAMPLE_RATE),
                 expander: boombox_dsp::AdaptiveExpander::new(SAMPLE_RATE),
+            declick: boombox_dsp::Declick::new(SAMPLE_RATE),
             pre_limit: 1.0,
                 eq: StereoEq::new(SAMPLE_RATE),
                 highpass: boombox_dsp::Biquad::identity(),
@@ -740,7 +743,10 @@ impl Mixer {
                         | boombox_dsp::VoiceMode::Target
                 )
             {
-                self.mic.expander.process(cleaned, params.mic.voice.strength)
+                let leveled = self.mic.expander.process(cleaned, params.mic.voice.strength);
+                // Off until it is tuned on real typing. It fluttered the voice.
+                let _ = &mut self.mic.declick;
+                leveled
             } else {
                 cleaned
             };

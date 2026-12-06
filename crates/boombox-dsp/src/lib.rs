@@ -11,6 +11,7 @@
 //! Audio EQ Cookbook (the standard biquad formulas used across the industry).
 
 mod biquad;
+mod declick;
 mod dynamics;
 mod echo;
 mod eq;
@@ -22,6 +23,7 @@ mod voice;
 mod voxlock;
 
 pub use biquad::{Biquad, FilterKind};
+pub use declick::Declick;
 pub use dynamics::{AutoLeveler, Compressor, CompressorParams, Gate, GateParams};
 pub use echo::AcousticEchoCanceller;
 pub use expander::AdaptiveExpander;
