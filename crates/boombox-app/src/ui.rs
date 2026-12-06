@@ -1829,7 +1829,14 @@ fn init_tray(ctx: egui::Context) -> Option<TrayState> {
             ctx.request_repaint();
         } else if event.id == quit_id {
             TRAY_QUIT.store(true, Ordering::Relaxed);
+            // A hidden window does not run its update loop, so the flag alone is
+            // never read. Wake the window, and exit anyway if it does not close.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.request_repaint();
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                std::process::exit(0);
+            });
         }
     }));
     Some(TrayState { _tray: tray })
