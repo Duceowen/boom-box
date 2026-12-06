@@ -813,6 +813,9 @@ fn engine(
     let mut ambient_hp = Biquad::design(FilterKind::HighPass, 80.0, 0.0, 0.707, 48_000.0);
     let mut ambient_lp = Biquad::design(FilterKind::LowPass, 9_000.0, 0.0, 0.707, 48_000.0);
     let mut ambient_gate = Gate::new(48_000.0);
+    // Keeps room sound and hiss out of your own sidetone without touching the
+    // feed that goes to calls.
+    let mut cleaned_side_gate = Gate::new(48_000.0);
     let mut mic_spectrum = Spectrum::new(48_000.0);
     let mut side_spectrum = Spectrum::new(48_000.0);
     let mut last_app_update = Instant::now();
@@ -1345,8 +1348,25 @@ fn engine(
                 false,
             );
         } else if cleaned_sidetone {
-            for (dst, src) in buffers.sidetone.iter_mut().zip(&buffers.mic_out) {
-                *dst = *src * gain;
+            let side_gate = GateParams {
+                enabled: true,
+                threshold_db: -46.0,
+                range_db: 30.0,
+                attack_ms: 2.0,
+                hold_ms: 200.0,
+                release_ms: 200.0,
+                hysteresis_db: 6.0,
+            };
+            cleaned_side_gate.set(&side_gate, 48_000.0);
+            for (dst, src) in buffers
+                .sidetone
+                .chunks_exact_mut(2)
+                .zip(buffers.mic_out.chunks_exact(2))
+            {
+                let level = 0.5 * (src[0].abs() + src[1].abs());
+                let open = cleaned_side_gate.gain_for(level) * gain;
+                dst[0] = src[0] * open;
+                dst[1] = src[1] * open;
             }
             limit_samples(&mut buffers.sidetone);
         }
