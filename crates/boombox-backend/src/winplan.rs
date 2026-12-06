@@ -79,6 +79,8 @@ pub struct ClockBuffer {
     history: [[f32; 2]; CONCEAL_HISTORY],
     history_at: usize,
     tail_total: u32,
+    target: usize,
+    reprime: usize,
 }
 
 impl ClockBuffer {
@@ -100,7 +102,17 @@ impl ClockBuffer {
             history: [[0.0; 2]; CONCEAL_HISTORY],
             history_at: 0,
             tail_total: 0,
+            target: CLOCK_TARGET_FRAMES,
+            reprime: CLOCK_REPRIME_FRAMES,
         }
+    }
+
+    /// Keep a deeper cushion. The microphone is read in whole blocks, so a
+    /// shallow queue ran dry a frame or two short and left a click.
+    pub fn with_target(mut self, frames: usize) -> Self {
+        self.target = frames.max(CLOCK_TARGET_FRAMES);
+        self.reprime = self.target;
+        self
     }
 
     pub fn read(&mut self, output: &mut [f32]) -> usize {
@@ -113,8 +125,8 @@ impl ClockBuffer {
         let mut available = self.consumer.slots();
         let pending_samples = usize::from(self.pending_left.is_some());
         let available_frames = (available + pending_samples) / 2;
-        if available_frames > CLOCK_HIGH_WATER_FRAMES {
-            let drop_frames = available_frames - CLOCK_TARGET_FRAMES;
+        if available_frames > self.target * 2 {
+            let drop_frames = available_frames - self.target;
             let drop_samples = drop_frames * 2 - pending_samples;
             if let Ok(chunk) = self.consumer.read_chunk(drop_samples) {
                 chunk.commit_all();
@@ -128,11 +140,11 @@ impl ClockBuffer {
 
         let available_frames = (available + usize::from(self.pending_left.is_some())) / 2;
         if self.drift_enabled {
-            let delta = available_frames as isize - CLOCK_TARGET_FRAMES as isize;
+            let delta = available_frames as isize - self.target as isize;
             let error = if delta.abs() <= CLOCK_DEADBAND_FRAMES {
                 0.0
             } else {
-                delta as f64 / CLOCK_TARGET_FRAMES as f64
+                delta as f64 / self.target as f64
             };
             let wanted = (1.0 + (error * CLOCK_DRIFT_GAIN).clamp(-CLOCK_MAX_DRIFT, CLOCK_MAX_DRIFT))
                 .clamp(1.0 - CLOCK_MAX_DRIFT, 1.0 + CLOCK_MAX_DRIFT);
@@ -179,7 +191,7 @@ impl ClockBuffer {
 
         let mut underrun = false;
         if self.primed && self.exhausted {
-            if available_frames >= CLOCK_REPRIME_FRAMES {
+            if available_frames >= self.reprime {
                 if let Some(frame) = next_frame() {
                     self.current = frame;
                     self.position = 0.0;
@@ -196,7 +208,7 @@ impl ClockBuffer {
             }
         }
         if !self.primed {
-            if available_frames >= CLOCK_REPRIME_FRAMES {
+            if available_frames >= self.reprime {
                 if let Some(current) = next_frame() {
                     self.current = current;
                     self.position = 0.0;

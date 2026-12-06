@@ -1669,7 +1669,7 @@ fn start_mic(device: &str) -> MicIn {
         stop,
         discontinuity,
         thread,
-        consumer: ClockBuffer::new(consumer, true),
+        consumer: ClockBuffer::new(consumer, true).with_target(720),
         device: device.to_string(),
     }
 }
