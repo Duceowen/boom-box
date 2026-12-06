@@ -188,6 +188,7 @@ struct MicChain {
     gate: Gate,
     compressor: Compressor,
     leveler: Leveler,
+    pregain: PreGain,
     expander: boombox_dsp::AdaptiveExpander,
     eq: StereoEq,
     highpass: boombox_dsp::Biquad,
@@ -196,6 +197,47 @@ struct MicChain {
     mono: Vec<f32>,
     targeted: Vec<f32>,
     cleaned: Vec<f32>,
+}
+
+/// Brings a quiet microphone up to the level the voice models expect, before
+/// they run. A headset that peaks around -40 dBFS looks like noise to a
+/// noise model, which then removes the voice along with the room. The gain
+/// only moves while speech-sized sound is present, so the room is not turned
+/// up in the pauses.
+struct PreGain {
+    env: f32,
+    gain: f32,
+    attack: f32,
+    release: f32,
+    up: f32,
+    down: f32,
+}
+
+impl PreGain {
+    fn new(sample_rate: f32) -> Self {
+        Self {
+            env: 0.0,
+            gain: 1.0,
+            attack: smooth_coeff(0.005, sample_rate),
+            release: smooth_coeff(0.150, sample_rate),
+            up: smooth_coeff(1.500, sample_rate),
+            down: smooth_coeff(0.050, sample_rate),
+        }
+    }
+
+    fn gain_for(&mut self, level: f32) -> f32 {
+        let level = if level.is_finite() { level.abs() } else { 0.0 };
+        let coeff = if level > self.env { self.attack } else { self.release };
+        self.env += (level - self.env) * coeff;
+        // Speech-sized sound only. -50 dBFS and below is room and hiss.
+        if self.env > 0.003 {
+            // Peaks land near -18 dBFS, with at most +30 dB of lift.
+            let desired = (0.12 / self.env).clamp(1.0, db_to_lin(30.0));
+            let coeff = if desired < self.gain { self.down } else { self.up };
+            self.gain += (desired - self.gain) * coeff;
+        }
+        self.gain
+    }
 }
 
 /// Slow makeup so a noise model cannot leave the voice tiny.
@@ -272,6 +314,7 @@ impl Mixer {
                 gate: Gate::new(SAMPLE_RATE),
                 compressor: Compressor::new(SAMPLE_RATE),
                 leveler: Leveler::new(SAMPLE_RATE),
+                pregain: PreGain::new(SAMPLE_RATE),
                 expander: boombox_dsp::AdaptiveExpander::new(SAMPLE_RATE),
                 eq: StereoEq::new(SAMPLE_RATE),
                 highpass: boombox_dsp::Biquad::identity(),
@@ -562,8 +605,15 @@ impl Mixer {
             let i = frame * 2;
             // Mono sum. See the module note.
             let mono = 0.5 * (mic[i] + mic[i + 1]);
-            self.mic.mono[frame] = self.mic.highpass.process(mono) * params.mic.input_gain;
-            peaks.mic_in = peaks.mic_in.max(self.mic.mono[frame].abs());
+            let raw = self.mic.highpass.process(mono) * params.mic.input_gain;
+            peaks.mic_in = peaks.mic_in.max(raw.abs());
+            // Cleaning modes get a quiet microphone lifted first. Off stays untouched.
+            let lift = if params.mic.voice.mode != boombox_dsp::VoiceMode::Off {
+                self.mic.pregain.gain_for(raw.abs())
+            } else {
+                1.0
+            };
+            self.mic.mono[frame] = raw * lift;
         }
         self.mic
             .target
@@ -1024,5 +1074,42 @@ mod tests {
             "media was ducked with Background Mode off: {}",
             rms(&hp)
         );
+    }
+}
+
+#[cfg(test)]
+mod pregain_tests {
+    use super::*;
+
+    fn tone(amp: f32, n: usize) -> Vec<f32> {
+        (0..n)
+            .map(|i| amp * (std::f32::consts::TAU * 200.0 * i as f32 / SAMPLE_RATE).sin())
+            .collect()
+    }
+
+    #[test]
+    fn a_quiet_voice_is_lifted_and_room_noise_is_not() {
+        let mut pre = PreGain::new(SAMPLE_RATE);
+        let mut last = 1.0;
+        for s in tone(0.012, 192_000) {
+            last = pre.gain_for(s);
+        }
+        assert!(last > 6.0, "quiet voice only lifted {last}x");
+        let mut quiet = PreGain::new(SAMPLE_RATE);
+        let mut gain = 1.0;
+        for s in tone(0.0008, 96_000) {
+            gain = quiet.gain_for(s);
+        }
+        assert!((gain - 1.0).abs() < 0.01, "room noise was lifted {gain}x");
+    }
+
+    #[test]
+    fn a_loud_voice_is_left_alone() {
+        let mut pre = PreGain::new(SAMPLE_RATE);
+        let mut last = 1.0;
+        for s in tone(0.4, 96_000) {
+            last = pre.gain_for(s);
+        }
+        assert!((last - 1.0).abs() < 0.01, "loud voice was changed to {last}x");
     }
 }

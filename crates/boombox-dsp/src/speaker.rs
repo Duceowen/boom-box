@@ -136,14 +136,28 @@ fn worker(
 ) {
     let mut speaker: Option<SpeakerModel> = None;
     let mut failure: Option<String> = None;
+    let mut failed_at: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
         let Ok(command) = commands.recv() else {
             break;
         };
-        if speaker.is_none() && failure.is_none() {
+        // A missing file can appear later (an install finishing, a file copied
+        // in), and this worker stays alive while Target Voice is on. Try again
+        // every couple of seconds instead of remembering the first failure.
+        let retry = failed_at
+            .map(|at| at.elapsed() >= Duration::from_secs(2))
+            .unwrap_or(true);
+        if speaker.is_none() && (failure.is_none() || retry) {
             match SpeakerModel::load(&model, &runtime) {
-                Ok(loaded) => speaker = Some(loaded),
-                Err(err) => failure = Some(err),
+                Ok(loaded) => {
+                    speaker = Some(loaded);
+                    failure = None;
+                    failed_at = None;
+                }
+                Err(err) => {
+                    failure = Some(err);
+                    failed_at = Some(Instant::now());
+                }
             }
         }
         if let Some(err) = failure.as_ref() {
