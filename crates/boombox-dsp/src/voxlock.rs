@@ -14,11 +14,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 
 use ort::session::Session;
+use rtrb::{Consumer, Producer, RingBuffer};
 use ort::value::{Tensor, TensorRef};
 
 /// Samples of reference voice the model takes (3 s at 16 kHz).
@@ -31,6 +32,11 @@ const GAIN: f32 = -0.5;
 const FRAMES_PER_RUN: usize = 100;
 /// If the worker falls this far behind (16 kHz samples), it skips ahead.
 const MAX_BACKLOG: usize = 16_000;
+/// Ring buffer size between the audio thread and the engine thread (1 s at 16 kHz).
+const RING: usize = 16_000;
+/// Window handed to the voiceprint check (16 kHz samples) and how often.
+const WINDOW_SAMPLES: usize = 12_000;
+const WINDOW_HOP: usize = 1_600;
 const STATE_LEN: usize = 3 * 32 * 256;
 
 /// Load ONNX Runtime once for every model in this process.
@@ -224,48 +230,80 @@ impl Stream {
 pub(crate) enum VoxLockEvent {
     Ready,
     Failed(String),
-    Audio(Vec<f32>),
 }
 
+/// Called on the engine thread with the latest cleaned window, about every 100 ms.
+pub(crate) type WindowCallback = Box<dyn FnMut(&[f32]) + Send>;
+
 /// A running Voice Lock engine on its own thread.
+///
+/// The audio thread only pushes and pops samples through two lock-free ring
+/// buffers. It never allocates, locks, or waits on the model.
 pub(crate) struct VoxLock {
-    input: Option<Sender<Vec<f32>>>,
-    output: Receiver<VoxLockEvent>,
+    input: Producer<f32>,
+    output: Consumer<f32>,
+    events: Receiver<VoxLockEvent>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl VoxLock {
-    pub(crate) fn start(dir: PathBuf, runtime: PathBuf, reference: Vec<f32>) -> Self {
-        let (input_tx, input_rx) = mpsc::channel();
-        let (output_tx, output_rx) = mpsc::channel();
+    pub(crate) fn start(
+        dir: PathBuf,
+        runtime: PathBuf,
+        reference: Vec<f32>,
+        on_window: WindowCallback,
+    ) -> Self {
+        let (input_tx, input_rx) = RingBuffer::<f32>::new(RING);
+        let (output_tx, output_rx) = RingBuffer::<f32>::new(RING);
+        let (event_tx, event_rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let thread = thread::Builder::new()
             .name("boombox-voicelock".into())
-            .spawn(move || worker(dir, runtime, reference, input_rx, output_tx, thread_stop))
+            .spawn(move || {
+                worker(
+                    dir,
+                    runtime,
+                    reference,
+                    input_rx,
+                    output_tx,
+                    event_tx,
+                    on_window,
+                    thread_stop,
+                )
+            })
             .ok();
         Self {
-            input: Some(input_tx),
+            input: input_tx,
             output: output_rx,
+            events: event_rx,
             stop,
             thread,
         }
     }
 
-    pub(crate) fn send(&self, audio: Vec<f32>) {
-        if let Some(input) = self.input.as_ref() {
-            let _ = input.send(audio);
-        }
+    /// Queue one 16 kHz sample. Returns false if the engine is too far behind.
+    pub(crate) fn send_sample(&mut self, sample: f32) -> bool {
+        self.input.push(sample).is_ok()
+    }
+
+    /// Next cleaned 16 kHz sample, if one is ready.
+    pub(crate) fn pop_audio(&mut self) -> Option<f32> {
+        self.output.pop().ok()
     }
 
     pub(crate) fn try_event(&self) -> Option<VoxLockEvent> {
-        match self.output.try_recv() {
+        match self.events.try_recv() {
             Ok(event) => Some(event),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(VoxLockEvent::Failed(
-                "Voice Lock engine stopped".into(),
-            )),
+            Err(TryRecvError::Disconnected) => {
+                if self.stop.load(Ordering::Relaxed) {
+                    None
+                } else {
+                    Some(VoxLockEvent::Failed("Voice Lock engine stopped".into()))
+                }
+            }
         }
     }
 }
@@ -273,41 +311,57 @@ impl VoxLock {
 impl Drop for VoxLock {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        self.input.take();
         // The worker leaves on its own. Joining here could stall the audio thread.
         self.thread.take();
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn worker(
     dir: PathBuf,
     runtime: PathBuf,
     reference: Vec<f32>,
-    input: Receiver<Vec<f32>>,
-    output: Sender<VoxLockEvent>,
+    mut input: Consumer<f32>,
+    mut output: Producer<f32>,
+    events: mpsc::Sender<VoxLockEvent>,
+    mut on_window: WindowCallback,
     stop: Arc<AtomicBool>,
 ) {
     let loaded = load(&dir, &runtime);
     let (mut enroll, mut chunk) = match loaded {
         Ok(sessions) => sessions,
         Err(err) => {
-            let _ = output.send(VoxLockEvent::Failed(err));
+            let _ = events.send(VoxLockEvent::Failed(err));
             return;
         }
     };
     let mut stream = match Stream::new(&mut enroll, &reference) {
         Ok(stream) => stream,
         Err(err) => {
-            let _ = output.send(VoxLockEvent::Failed(err));
+            let _ = events.send(VoxLockEvent::Failed(err));
             return;
         }
     };
     drop(enroll);
-    let _ = output.send(VoxLockEvent::Ready);
+    let _ = events.send(VoxLockEvent::Ready);
+    let mut audio: Vec<f32> = Vec::with_capacity(RING);
+    let mut window: Vec<f32> = Vec::with_capacity(WINDOW_SAMPLES + WINDOW_HOP);
+    let mut since_window = 0usize;
     while !stop.load(Ordering::Relaxed) {
-        let Ok(mut audio) = input.recv() else { break };
-        while let Ok(more) = input.try_recv() {
-            audio.extend(more);
+        audio.clear();
+        let available = input.slots();
+        for _ in 0..available {
+            match input.pop() {
+                Ok(sample) => audio.push(sample),
+                Err(_) => break,
+            }
+        }
+        if audio.is_empty() {
+            if input.is_abandoned() {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(2));
+            continue;
         }
         if audio.len() > MAX_BACKLOG {
             // Far behind. Keep the newest audio and start a clean segment.
@@ -316,12 +370,23 @@ fn worker(
         }
         match stream.push(&mut chunk, &audio) {
             Ok(out) => {
-                if !out.is_empty() && output.send(VoxLockEvent::Audio(out)).is_err() {
-                    break;
+                for sample in &out {
+                    // A full ring means the audio thread stopped listening. Drop it.
+                    let _ = output.push(*sample);
+                }
+                window.extend_from_slice(&out);
+                if window.len() > WINDOW_SAMPLES {
+                    let extra = window.len() - WINDOW_SAMPLES;
+                    window.drain(..extra);
+                }
+                since_window += out.len();
+                if since_window >= WINDOW_HOP {
+                    since_window = 0;
+                    on_window(&window);
                 }
             }
             Err(err) => {
-                let _ = output.send(VoxLockEvent::Failed(err));
+                let _ = events.send(VoxLockEvent::Failed(err));
                 break;
             }
         }
@@ -380,9 +445,11 @@ impl Decimator {
         }
     }
 
-    pub(crate) fn push(&mut self, sample: f32, out: &mut Vec<f32>) {
+    /// Feed one 48 kHz sample. Every third call returns a 16 kHz sample.
+    pub(crate) fn push_one(&mut self, sample: f32) -> Option<f32> {
         self.history[self.at] = sample;
         self.phase += 1;
+        let mut result = None;
         if self.phase == 3 {
             self.phase = 0;
             let taps = taps();
@@ -390,9 +457,17 @@ impl Decimator {
             for (i, tap) in taps.iter().enumerate() {
                 sum += tap * self.history[(self.at + FIR_TAPS - i) % FIR_TAPS];
             }
-            out.push(sum);
+            result = Some(sum);
         }
         self.at = (self.at + 1) % FIR_TAPS;
+        result
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push(&mut self, sample: f32, out: &mut Vec<f32>) {
+        if let Some(value) = self.push_one(sample) {
+            out.push(value);
+        }
     }
 }
 
@@ -483,7 +558,7 @@ mod tests {
         let reference = read_f32(data.join("ref.f32").to_str().unwrap());
         let clean = read_f32(data.join("cl.f32").to_str().unwrap());
         let runtime = PathBuf::from(std::env::var_os("ORT_DYLIB_PATH").unwrap());
-        let engine = VoxLock::start(default_dir(), runtime, reference);
+        let mut engine = VoxLock::start(default_dir(), runtime, reference, Box::new(|_| {}));
         let mut out = Vec::new();
         let mut ready = false;
         let started = std::time::Instant::now();
@@ -491,14 +566,18 @@ mod tests {
         while started.elapsed().as_secs() < 60 {
             while let Some(event) = engine.try_event() {
                 match event {
-                    VoxLockEvent::Ready => { ready = true; eprintln!("ready after {:?}", started.elapsed()); }
+                    VoxLockEvent::Ready => ready = true,
                     VoxLockEvent::Failed(err) => panic!("{err}"),
-                    VoxLockEvent::Audio(audio) => out.extend(audio),
                 }
+            }
+            while let Some(sample) = engine.pop_audio() {
+                out.push(sample);
             }
             if ready && sent < mix.len() {
                 let end = (sent + 320).min(mix.len());
-                engine.send(mix[sent..end].to_vec());
+                for sample in &mix[sent..end] {
+                    assert!(engine.send_sample(*sample));
+                }
                 sent = end;
                 // Real time: 20 ms of audio every 20 ms.
                 std::thread::sleep(std::time::Duration::from_millis(18));

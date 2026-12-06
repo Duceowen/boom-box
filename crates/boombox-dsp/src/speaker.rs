@@ -16,6 +16,8 @@ use crate::{db_to_lin, smooth_coeff, VoiceMode, VoiceParams, SAMPLE_RATE};
 const MODEL_BYTES: u64 = 26_530_309;
 const EMBEDDING_DIM: usize = 256;
 const WINDOW: usize = 12_000;
+/// Marks analysis ids that belong to Voice Lock rather than the basic gate.
+const LOCK_ID_FLAG: u64 = 1 << 63;
 /// A decision every 200 ms (16 kHz samples). Each one looks at the most recent
 /// WINDOW of audio, so the held audio is 200 ms instead of the whole window.
 const HOP: usize = 3_200;
@@ -23,7 +25,6 @@ const ENROLL_WINDOW: usize = 8_000;
 /// Six half-second samples make the three seconds of voice that Voice Lock needs.
 const ENROLL_SAMPLES: usize = 6;
 /// Voice Lock checks who is talking every 100 ms (16 kHz samples).
-const LOCK_HOP: usize = 1_600;
 /// Output runs this far behind (48 kHz samples, 160 ms) so a decision can reach
 /// speech that was already said when the check finishes.
 const LOCK_LOOKAHEAD: usize = 7_680;
@@ -245,11 +246,10 @@ pub struct TargetVoiceGate {
     lock_failed_at: Option<Instant>,
     lock_decimator: Decimator,
     lock_interpolator: Interpolator,
-    lock_analysis: Vec<f32>,
-    lock_hop: usize,
-    lock_inflight: Option<u64>,
+    lock_inflight: Arc<AtomicBool>,
     lock_open: bool,
     lock_below: u32,
+    lock_closed_for: u32,
     lock_gain: f32,
     lock_out: VecDeque<f32>,
     lock_primed: bool,
@@ -296,13 +296,12 @@ impl TargetVoiceGate {
             lock_failed_at: None,
             lock_decimator: Decimator::new(),
             lock_interpolator: Interpolator::new(),
-            lock_analysis: Vec::with_capacity(WINDOW),
-            lock_hop: 0,
-            lock_inflight: None,
+            lock_inflight: Arc::new(AtomicBool::new(false)),
             lock_open: false,
             lock_below: 0,
+            lock_closed_for: u32::MAX,
             lock_gain: db_to_lin(-35.0),
-            lock_out: VecDeque::with_capacity(LOCK_LOOKAHEAD * 2),
+            lock_out: VecDeque::with_capacity(LOCK_LOOKAHEAD * 4),
             lock_primed: false,
             enrollment_windows: VecDeque::new(),
             enrollment_audio: Vec::new(),
@@ -513,9 +512,7 @@ impl TargetVoiceGate {
         }
         self.ready.clear();
         self.gain = 1.0;
-        self.lock_analysis.clear();
-        self.lock_hop = 0;
-        self.lock_inflight = None;
+        self.lock_inflight.store(false, Ordering::Relaxed);
     }
 
     fn accept_sample(&mut self, sample: f32, enrolling: bool) {
@@ -615,8 +612,8 @@ impl TargetVoiceGate {
         loop {
             match responses.try_recv() {
                 Ok(Response::Analysis { id, result }) => {
-                    if self.lock_inflight == Some(id) {
-                        self.lock_inflight = None;
+                    if id & LOCK_ID_FLAG != 0 {
+                        self.lock_inflight.store(false, Ordering::Release);
                         match result {
                             Ok(score) => self.lock_decide(score),
                             Err(err) => self.status = err,
@@ -710,10 +707,34 @@ impl TargetVoiceGate {
         {
             return;
         }
+        self.ensure_worker();
+        let (Some(commands), Some(profile)) = (self.commands.clone(), self.profile.clone()) else {
+            return;
+        };
+        let inflight = Arc::new(AtomicBool::new(false));
+        self.lock_inflight = Arc::clone(&inflight);
+        let mut counter = 0u64;
+        // Runs on the Voice Lock thread, so the audio thread never builds windows.
+        let on_window = Box::new(move |window: &[f32]| {
+            if inflight.load(Ordering::Acquire) {
+                return;
+            }
+            counter = counter.wrapping_add(1);
+            inflight.store(true, Ordering::Release);
+            let sent = commands.send(Command::Analyze {
+                id: LOCK_ID_FLAG | counter,
+                window: window.to_vec(),
+                profile: profile.clone(),
+            });
+            if sent.is_err() {
+                inflight.store(false, Ordering::Release);
+            }
+        });
         self.lock = Some(VoxLock::start(
             voxlock::default_dir(),
             self.runtime.clone(),
             reference,
+            on_window,
         ));
         self.lock_ready = false;
         self.lock_primed = false;
@@ -726,10 +747,9 @@ impl TargetVoiceGate {
         self.lock_primed = false;
         self.lock_open = false;
         self.lock_below = 0;
+        self.lock_closed_for = u32::MAX;
         self.lock_out.clear();
-        self.lock_analysis.clear();
-        self.lock_inflight = None;
-        self.lock_hop = 0;
+        self.lock_inflight.store(false, Ordering::Relaxed);
     }
 
     /// Voice Lock path. Returns false when it just stopped, so the caller can
@@ -749,7 +769,6 @@ impl TargetVoiceGate {
                     self.drop_lock();
                     return false;
                 }
-                Some(VoxLockEvent::Audio(audio)) => self.lock_take_audio(&audio),
                 None => break,
             }
         }
@@ -762,13 +781,15 @@ impl TargetVoiceGate {
             self.lock_out
                 .extend(std::iter::repeat(0.0).take(LOCK_LOOKAHEAD));
         }
-        let mut chunk = Vec::with_capacity(input.len() / 3 + 1);
-        for sample in input {
-            self.lock_decimator.push(*sample, &mut chunk);
-        }
-        if !chunk.is_empty() {
-            if let Some(lock) = self.lock.as_ref() {
-                lock.send(chunk);
+        if let Some(lock) = self.lock.as_mut() {
+            for sample in input {
+                if let Some(low) = self.lock_decimator.push_one(*sample) {
+                    // A full ring means the engine is behind; it will skip ahead.
+                    lock.send_sample(low);
+                }
+            }
+            while let Some(sample) = lock.pop_audio() {
+                self.lock_interpolator.push(sample, &mut self.lock_out);
             }
         }
         self.poll_responses();
@@ -792,53 +813,25 @@ impl TargetVoiceGate {
         true
     }
 
-    fn lock_take_audio(&mut self, audio: &[f32]) {
-        for sample in audio {
-            self.lock_interpolator
-                .push(*sample, &mut self.lock_out);
-        }
-        self.lock_analysis.extend_from_slice(audio);
-        if self.lock_analysis.len() > WINDOW {
-            let extra = self.lock_analysis.len() - WINDOW;
-            self.lock_analysis.drain(..extra);
-        }
-        self.lock_hop += audio.len();
-        if self.lock_hop >= LOCK_HOP && self.lock_inflight.is_none() {
-            self.lock_hop = 0;
-            let Some(profile) = self.profile.clone() else {
-                return;
-            };
-            let id = self.next_id;
-            self.next_id = self.next_id.wrapping_add(1);
-            let window = self.lock_analysis.clone();
-            let sent = self
-                .commands
-                .as_ref()
-                .and_then(|sender| {
-                    sender
-                        .send(Command::Analyze {
-                            id,
-                            window,
-                            profile,
-                        })
-                        .ok()
-                })
-                .is_some();
-            if sent {
-                self.lock_inflight = Some(id);
-            }
-        }
-    }
-
     /// Decide whether the cleaned audio is the enrolled voice. The gate opens on
     /// one good score and closes after three weak ones in a row (0.3 s).
     fn lock_decide(&mut self, score: f32) {
+        if !self.lock_open {
+            self.lock_closed_for = self.lock_closed_for.saturating_add(1);
+        }
         if score <= -1.5 {
             // Too little speech to judge. Silence has nothing to let through.
             return;
         }
-        let open_at = (self.threshold * 0.7).clamp(0.14, 0.6);
-        let close_at = (self.threshold * 0.45).clamp(0.08, 0.4);
+        // Within two seconds of closing it is most likely you again after a
+        // pause, so a weaker match is enough. A stranger needs the full score.
+        let recent = self.lock_closed_for <= 20;
+        let open_at = if recent {
+            (self.threshold * 0.4).clamp(0.12, 0.3)
+        } else {
+            (self.threshold * 0.55).clamp(0.14, 0.5)
+        };
+        let close_at = (self.threshold * 0.4).clamp(0.08, 0.35);
         if !self.lock_open {
             if score >= open_at {
                 self.lock_open = true;
@@ -848,6 +841,7 @@ impl TargetVoiceGate {
             self.lock_below += 1;
             if self.lock_below >= 3 {
                 self.lock_open = false;
+                self.lock_closed_for = 0;
             }
         } else {
             self.lock_below = 0;

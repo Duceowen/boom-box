@@ -71,6 +71,8 @@ pub struct MicDsp {
     pub highpass: bool,
     /// Linear gain applied to the raw microphone before everything else.
     pub input_gain: f32,
+    pub proximity_boost: bool,
+    pub auto_level: bool,
 }
 
 /// Numbers the audio thread needs. No strings, so copying it does not allocate.
@@ -122,6 +124,8 @@ impl DspParams {
                 eq: config.mic.eq,
                 highpass: config.mic.highpass,
                 input_gain: db_to_lin(config.mic.input_gain_db),
+                proximity_boost: config.mic.proximity_boost,
+                auto_level: config.mic.auto_level,
             },
         }
     }
@@ -193,6 +197,8 @@ struct MicChain {
     eq: StereoEq,
     highpass: boombox_dsp::Biquad,
     highpass_on: bool,
+    proximity: boombox_dsp::Biquad,
+    proximity_on: bool,
     gain: f32,
     mono: Vec<f32>,
     targeted: Vec<f32>,
@@ -330,6 +336,8 @@ impl Mixer {
                 eq: StereoEq::new(SAMPLE_RATE),
                 highpass: boombox_dsp::Biquad::identity(),
                 highpass_on: false,
+                proximity: boombox_dsp::Biquad::identity(),
+                proximity_on: false,
                 gain: 1.0,
                 mono: vec![0.0; frames],
                 targeted: vec![0.0; frames],
@@ -578,7 +586,10 @@ impl Mixer {
         let gate_params = if params.mic.voice.mode == boombox_dsp::VoiceMode::Off {
             params.mic.gate
         } else {
-            params.mic.gate.mild_with_model()
+            // Hold for 200 ms or more so a word is never clipped at its tail.
+            let mut mild = params.mic.gate.mild_with_model();
+            mild.hold_ms = mild.hold_ms.max(200.0);
+            mild
         };
         self.mic.gate.set(&gate_params, SAMPLE_RATE);
         self.mic.compressor.set(&params.mic.compressor, SAMPLE_RATE);
@@ -612,14 +623,31 @@ impl Mixer {
             };
         }
 
+        if params.mic.proximity_boost != self.mic.proximity_on {
+            self.mic.proximity_on = params.mic.proximity_boost;
+            self.mic.proximity = if params.mic.proximity_boost {
+                boombox_dsp::Biquad::design(
+                    boombox_dsp::FilterKind::LowShelf,
+                    120.0,
+                    3.0,
+                    0.707,
+                    SAMPLE_RATE,
+                )
+            } else {
+                boombox_dsp::Biquad::identity()
+            };
+        }
+        let cleaning = params.mic.voice.mode != boombox_dsp::VoiceMode::Off;
+
         for frame in 0..frames {
             let i = frame * 2;
             // Mono sum. See the module note.
             let mono = 0.5 * (mic[i] + mic[i + 1]);
-            let raw = self.mic.highpass.process(mono) * params.mic.input_gain;
+            let raw = self.mic.proximity.process(self.mic.highpass.process(mono))
+                * params.mic.input_gain;
             peaks.mic_in = peaks.mic_in.max(raw.abs());
             // Cleaning modes get a quiet microphone lifted first. Off stays untouched.
-            let lift = if params.mic.voice.mode != boombox_dsp::VoiceMode::Off {
+            let lift = if cleaning || params.mic.auto_level {
                 self.mic.pregain.gain_for(raw.abs())
             } else {
                 1.0
@@ -643,8 +671,14 @@ impl Mixer {
 
         for frame in 0..frames {
             let i = frame * 2;
-            let sidechain = self.mic.mono[frame].abs();
             let cleaned = self.mic.cleaned[frame];
+            // With a cleaner on, the gate listens to the cleaned voice so room noise
+            // and other people cannot hold it open. Off listens to the raw mic.
+            let sidechain = if cleaning {
+                cleaned.abs()
+            } else {
+                self.mic.mono[frame].abs()
+            };
             let gate = self.mic.gate.gain_for(sidechain);
             // Compressor follows the cleaned voice, not the raw room, so it does
             // not stack a second cut on top of the model.

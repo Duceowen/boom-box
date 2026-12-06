@@ -231,6 +231,14 @@ pub struct MicConfig {
     /// Quiet headsets need it. Zero leaves the signal alone.
     #[serde(default)]
     pub input_gain_db: f32,
+    /// Gentle low shelf near 120 Hz that restores the bass a close mic picks up,
+    /// so a far voice sounds thinner next to it. Off by default.
+    #[serde(default)]
+    pub proximity_boost: bool,
+    /// Lifts a quiet microphone toward a steady speech level even with no
+    /// cleaning on. Off by default.
+    #[serde(default)]
+    pub auto_level: bool,
 }
 
 impl Default for MicConfig {
@@ -247,6 +255,8 @@ impl Default for MicConfig {
             eq: EqSettings::flat(),
             highpass: true,
             input_gain_db: 0.0,
+            proximity_boost: false,
+            auto_level: false,
         }
     }
 }
