@@ -2572,6 +2572,24 @@ fn open_input(
             .get_device(device_id)
             .map_err(|err| err.to_string())?
     };
+    // Never listen to the virtual cable Boom-Box itself writes to.
+    let device = if device
+        .get_friendlyname()
+        .map(|name| looks_like_user_cable(&name))
+        .unwrap_or(false)
+    {
+        log::warn!("the chosen input is the virtual cable; using the first real microphone");
+        match list_endpoints(Direction::Capture).into_iter().find(|candidate| {
+            !looks_like_user_cable(&candidate.description) && !looks_like_user_cable(&candidate.name)
+        }) {
+            Some(real) => enumerator
+                .get_device(&real.name)
+                .map_err(|err| err.to_string())?,
+            None => device,
+        }
+    } else {
+        device
+    };
     let mut client = device.get_iaudioclient().map_err(|err| err.to_string())?;
     let format = WaveFormat::new(32, 32, SampleType::Float, 48_000, 2, None);
     let mode = StreamMode::EventsShared {
@@ -2709,7 +2727,14 @@ fn refresh_devices(shared: &Shared, previous: &mut String) {
         *slot = outputs;
     }
     if let Ok(mut slot) = shared.inputs.lock() {
-        *slot = inputs;
+        // The virtual cable is where Boom-Box sends the cleaned mic. Picking it as
+        // the input would listen to itself and hear nothing.
+        *slot = inputs
+            .into_iter()
+            .filter(|device| {
+                !looks_like_user_cable(&device.description) && !looks_like_user_cable(&device.name)
+            })
+            .collect();
     }
     if let Ok(mut warning) = shared.warning.lock() {
         let current = warning.clone();

@@ -253,6 +253,8 @@ pub struct TargetVoiceGate {
     lock_gain: f32,
     lock_out: VecDeque<f32>,
     lock_primed: bool,
+    lock_starved: u32,
+    lock_starved_logged: Option<Instant>,
     enrollment_windows: VecDeque<Vec<f32>>,
     enrollment_audio: Vec<f32>,
 }
@@ -303,6 +305,8 @@ impl TargetVoiceGate {
             lock_gain: db_to_lin(-35.0),
             lock_out: VecDeque::with_capacity(LOCK_LOOKAHEAD * 4),
             lock_primed: false,
+            lock_starved: 0,
+            lock_starved_logged: None,
             enrollment_windows: VecDeque::new(),
             enrollment_audio: Vec::new(),
         }
@@ -793,6 +797,19 @@ impl TargetVoiceGate {
             }
         }
         self.poll_responses();
+        if self.lock_starved > 0
+            && self
+                .lock_starved_logged
+                .map(|at| at.elapsed() >= Duration::from_secs(2))
+                .unwrap_or(true)
+        {
+            log::warn!(
+                "Voice Lock ran out of audio for {} samples; the engine is behind",
+                self.lock_starved
+            );
+            self.lock_starved = 0;
+            self.lock_starved_logged = Some(Instant::now());
+        }
         let attack = smooth_coeff(0.010, SAMPLE_RATE);
         let release = smooth_coeff(0.040, SAMPLE_RATE);
         let target = if self.lock_open {
@@ -801,7 +818,13 @@ impl TargetVoiceGate {
             db_to_lin(-35.0)
         };
         for out in output.iter_mut() {
-            let sample = self.lock_out.pop_front().unwrap_or(0.0);
+            let sample = match self.lock_out.pop_front() {
+                Some(sample) => sample,
+                None => {
+                    self.lock_starved += 1;
+                    0.0
+                }
+            };
             let coeff = if target > self.lock_gain {
                 attack
             } else {

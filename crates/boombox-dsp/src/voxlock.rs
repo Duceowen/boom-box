@@ -365,6 +365,7 @@ fn worker(
         }
         if audio.len() > MAX_BACKLOG {
             // Far behind. Keep the newest audio and start a clean segment.
+            log::warn!("Voice Lock fell behind by {} samples; skipping ahead", audio.len());
             audio.drain(..audio.len() - 3_200);
             stream.restart();
         }
