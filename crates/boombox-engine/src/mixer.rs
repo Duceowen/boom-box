@@ -188,6 +188,9 @@ struct ChannelStrip {
 
 struct MicChain {
     voice: VoiceCleaner,
+    /// Strong cleaner that runs after Voice Lock, so the fan and keys between
+    /// words are removed as well as other people.
+    lock_cleaner: VoiceCleaner,
     target: TargetVoiceGate,
     gate: Gate,
     compressor: Compressor,
@@ -348,6 +351,7 @@ impl Mixer {
             auto: std::array::from_fn(|_| AutoLeveler::new(SAMPLE_RATE)),
             mic: MicChain {
                 voice: VoiceCleaner::new(),
+                lock_cleaner: VoiceCleaner::new(),
                 target: TargetVoiceGate::new(),
                 gate: Gate::new(SAMPLE_RATE),
                 compressor: Compressor::new(SAMPLE_RATE),
@@ -617,6 +621,11 @@ impl Mixer {
         self.mic.compressor.set(&params.mic.compressor, SAMPLE_RATE);
         self.mic.target.set(&params.mic.voice);
         self.mic.voice.set(&params.mic.voice);
+        if params.mic.voice.mode == boombox_dsp::VoiceMode::Target {
+            let mut after_lock = params.mic.voice;
+            after_lock.mode = boombox_dsp::VoiceMode::Strong;
+            self.mic.lock_cleaner.set(&after_lock);
+        }
         self.mic.eq.set(&params.mic.eq, SAMPLE_RATE);
         let mic_target = if params.mic.muted {
             0.0
@@ -690,7 +699,10 @@ impl Mixer {
         // so the older cleaners stay out of its way.
         let lock_on = self.mic.target.lock_active();
         if lock_on {
-            self.mic.cleaned[..frames].copy_from_slice(&self.mic.targeted[..frames]);
+            self.mic.lock_cleaner.process(
+                &self.mic.targeted[..frames],
+                &mut self.mic.cleaned[..frames],
+            );
         } else {
             self.mic.voice.process(
                 &self.mic.targeted[..frames],
