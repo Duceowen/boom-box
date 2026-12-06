@@ -826,7 +826,7 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
 
     fn device_combo_compact(&mut self, ui: &mut Ui, output: bool) {
         let (devices, current) = if output { (self.snap.outputs.clone(), self.config.output_device.clone()) } else { (self.snap.inputs.clone(), self.config.input_device.clone()) };
-        let label = devices.iter().find(|d| d.name == current).map(|d| d.description.clone()).unwrap_or_else(|| if current.is_empty() { self.t("device.default") } else { current.clone() });
+        let label = devices.iter().find(|d| d.name == current).map(|d| d.description.clone()).unwrap_or_else(|| self.t("device.default"));
         let mut choice = current.clone();
         egui::ComboBox::from_id_salt(if output { "out-compact" } else { "in-compact" }).width(ui.available_width()).selected_text(truncate(&label, 18)).show_ui(ui, |ui| {
             ui.selectable_value(&mut choice, String::new(), self.t("device.default"));
@@ -1087,7 +1087,7 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
 
     fn device_combo(&mut self, ui: &mut Ui, output: bool) {
         let (devices, current) = if output { (self.snap.outputs.clone(), self.config.output_device.clone()) } else { (self.snap.inputs.clone(), self.config.input_device.clone()) };
-        let label = devices.iter().find(|d| d.name == current).map(|d| d.description.clone()).unwrap_or_else(|| if current.is_empty() { self.t("device.default") } else { current.clone() });
+        let label = devices.iter().find(|d| d.name == current).map(|d| d.description.clone()).unwrap_or_else(|| self.t("device.default"));
         let mut choice = current.clone();
         egui::ComboBox::from_id_salt(if output { "output" } else { "input" }).selected_text(label).show_ui(ui, |ui| { ui.selectable_value(&mut choice, String::new(), self.t("device.default")); for d in &devices { ui.selectable_value(&mut choice, d.name.clone(), d.description.clone()); } });
         if choice != current {

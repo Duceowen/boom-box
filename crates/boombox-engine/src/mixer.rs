@@ -223,6 +223,13 @@ struct PreGain {
     ref_fall: f32,
     up: f32,
     down: f32,
+    /// 1 while speech is present, easing to 0 in long pauses so the lift is not
+    /// applied to the headset's hiss between words.
+    lift_mix: f32,
+    quiet_samples: u32,
+    quiet_after: u32,
+    mix_in: f32,
+    mix_out: f32,
 }
 
 impl PreGain {
@@ -237,6 +244,11 @@ impl PreGain {
             ref_fall: smooth_coeff(20.0, sample_rate),
             up: smooth_coeff(2.000, sample_rate),
             down: smooth_coeff(0.200, sample_rate),
+            lift_mix: 1.0,
+            quiet_samples: 0,
+            quiet_after: (0.25 * sample_rate) as u32,
+            mix_in: smooth_coeff(0.005, sample_rate),
+            mix_out: smooth_coeff(0.150, sample_rate),
         }
     }
 
@@ -252,8 +264,16 @@ impl PreGain {
             let desired = (0.12 / self.reference.max(1.0e-4)).clamp(1.0, db_to_lin(30.0));
             let coeff = if desired < self.gain { self.down } else { self.up };
             self.gain += (desired - self.gain) * coeff;
+            self.quiet_samples = 0;
+        } else {
+            self.quiet_samples = self.quiet_samples.saturating_add(1);
         }
-        self.gain
+        // The learned gain is kept for the next word, but between words it is
+        // not applied, so pauses stay as quiet as the raw mic.
+        let target = if self.quiet_samples > self.quiet_after { 0.0 } else { 1.0 };
+        let coeff = if target > self.lift_mix { self.mix_in } else { self.mix_out };
+        self.lift_mix += (target - self.lift_mix) * coeff;
+        1.0 + (self.gain - 1.0) * self.lift_mix
     }
 }
 
