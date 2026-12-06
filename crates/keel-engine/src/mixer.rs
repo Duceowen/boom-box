@@ -221,8 +221,10 @@ impl Leveler {
         if active && level > 0.003 {
             self.env += (level - self.env) * self.follow;
             if self.env > 1.0e-4 {
-                // About -18 dBFS, and never more than +12 dB.
-                let desired = (0.126 / self.env).clamp(0.7, db_to_lin(12.0));
+                // About -15 dBFS, and never more than +20 dB. The denoisers
+                // leave speech well below the old -18 dBFS target, and a +12 dB
+                // cap kept quiet voices quiet in every cleaning mode.
+                let desired = (0.18 / self.env).clamp(0.7, db_to_lin(20.0));
                 self.gain += (desired - self.gain) * self.glide;
             }
         }

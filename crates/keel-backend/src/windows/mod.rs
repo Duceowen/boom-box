@@ -1905,9 +1905,8 @@ fn scan_captures(
     note_new_sessions(seen_sessions, &sessions, &wanted);
     let mut live = Vec::new();
     let silence = shared.silence_apps.load(Ordering::Relaxed);
-    if let Ok(mut warning) = shared.warning.lock() {
-        warning.take();
-    }
+    // The cable notice belongs to refresh_devices, which runs once a second.
+    // Clearing it here every scan made the message flash on and off.
 
     for app in &playing {
         if boombox_engine::is_audio_engine(&app.match_key) {
