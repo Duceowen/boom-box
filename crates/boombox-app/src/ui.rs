@@ -1240,6 +1240,14 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                     };
                     ui.label(RichText::new(status).size(12.0).color(colors.text_muted));
                 });
+                let profile = &self.config.mic.voice_profile;
+                if !profile.is_empty() && !self.config.mic.voice_profile_invalid {
+                    if profile.len() != boombox_dsp::VOICE_PROFILE_LEN {
+                        ui.label(RichText::new(self.t("mic.target.upgrade")).size(11.0).color(colors.warning));
+                    }
+                    self.match_meter(ui, colors);
+                }
+                ui.label(RichText::new(self.t("mic.target.overlap")).size(11.0).color(colors.text_muted));
             } else {
                 let mut denoise = self.config.mic.voice.denoise;
                 if ui.checkbox(&mut denoise, self.t("mic.denoise")).on_hover_text(self.t("mic.denoise.hint")).changed() { self.config.mic.voice.denoise = denoise; self.push(); }
@@ -1256,7 +1264,49 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                 let mut gate = self.config.mic.gate.enabled; if ui.checkbox(&mut gate, self.t("mic.gate")).changed() { self.config.mic.gate.enabled = gate; self.push(); }
                 let mut comp = self.config.mic.compressor.enabled; if ui.checkbox(&mut comp, self.t("mic.compressor")).changed() { self.config.mic.compressor.enabled = comp; self.push(); }
             });
+            // Advice only: Boom-Box never changes Discord's settings.
+            egui::CollapsingHeader::new(self.t("mic.discord.title")).id_salt("mic-discord").default_open(false).show(ui, |ui| {
+                for key in ["mic.discord.noise", "mic.discord.agc", "mic.discord.echo", "mic.discord.sensitivity", "mic.discord.test"] {
+                    ui.label(RichText::new(format!("• {}", self.t(key))).size(12.0));
+                }
+                ui.label(RichText::new(self.t("mic.discord.note")).size(11.0).color(colors.text_muted));
+            });
         });
+    }
+
+    /// My voice's live decision: how open the microphone is, and what decides.
+    fn match_meter(&self, ui: &mut Ui, colors: &Colors) {
+        let open = self.snap.target_open.clamp(0.0, 1.0);
+        let source = boombox_dsp::MatchSource::from_u8(self.snap.target_source);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(self.t("mic.match.title")).size(12.0));
+            let (text, color) = if source == boombox_dsp::MatchSource::Off {
+                (self.t("mic.match.off"), colors.text_muted)
+            } else if !self.snap.target_speaking {
+                (self.t("mic.match.quiet"), colors.text_muted)
+            } else if open >= 0.7 {
+                (self.t("mic.match.you"), colors.ok)
+            } else if open <= 0.3 {
+                (self.t("mic.match.other"), colors.warning)
+            } else {
+                (self.t("mic.match.checking"), colors.text_muted)
+            };
+            let (bar, _) = ui.allocate_exact_size(Vec2::new(120.0, 8.0), Sense::hover());
+            ui.painter().rect_filled(bar, CornerRadius::same(3), colors.panel);
+            let lit = Rect::from_min_max(bar.left_top(), Pos2::new(bar.left() + bar.width() * open, bar.bottom()));
+            ui.painter().rect_filled(lit, CornerRadius::same(3), color);
+            ui.label(RichText::new(text).size(12.0).color(color));
+            let by = match source {
+                boombox_dsp::MatchSource::VoiceLock => "mic.match.lock",
+                boombox_dsp::MatchSource::Voiceprint => "mic.match.voiceprint",
+                boombox_dsp::MatchSource::Starting => "mic.match.starting",
+                boombox_dsp::MatchSource::Off => "",
+            };
+            if !by.is_empty() {
+                ui.label(RichText::new(format!("· {}", self.t(by))).size(11.0).color(colors.text_muted));
+            }
+        });
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
     }
 
     fn channel_panel(&mut self, ui: &mut Ui, colors: &Colors, index: usize) {
@@ -1519,11 +1569,13 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                     EnrollStage::Intro => {
                         ui.label(RichText::new("Guided voice enrollment").size(16.0).strong());
                         ui.add_space(6.0);
-                        ui.label("My voice keeps only speech that matches your enrolled voice. It is useful in noisy rooms, but it adds about a quarter of a second of delay to Discord.");
+                        ui.label("My voice keeps your voice and turns other people in the room down. The noise model adds about 40 ms of delay; the voice check adds none.");
                         ui.add_space(4.0);
-                        ui.label("The voice model runs only while this mode is selected. The voice profile is stored on this computer and is never uploaded.");
+                        ui.label("We will check your microphone, count down, then record about 12 seconds of you reading aloud. Pauses do not count, so take your time.");
                         ui.add_space(4.0);
-                        ui.label("We will check your microphone first, count down, then collect three short samples. Matching samples are kept; quiet or unclear ones are skipped. If one sample sounds off, the best matching pair is used instead of failing the whole setup.");
+                        ui.label("The voice models run only while My voice is selected. Your voice profile is stored on this computer and never uploaded.");
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Someone talking at the same time as you can be turned down, but not removed completely.").color(colors.text_muted));
                         ui.add_space(8.0);
                         if ui.button("Start microphone check").clicked() {
                             self.enroll_stage = EnrollStage::Check;
@@ -1566,15 +1618,22 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                     EnrollStage::Recording => {
                         ui.label(RichText::new("Step 2 — recording").size(16.0).strong());
                         ui.add_space(6.0);
-                        ui.label("Read this aloud at your normal volume and pace, at your usual distance from the microphone. If it ends, start again from the top.");
+                        ui.label("Read this aloud at your normal volume and pace, with the microphone where it usually is. If you reach the end, start again from the top.");
                         ui.add_space(4.0);
                         egui::Frame::group(ui.style()).show(ui, |ui| {
                             ui.label(RichText::new("The quick brown fox jumps over the lazy dog. Seven bright lanterns floated above the quiet harbor while a small crew packed boxes of warm bread, green apples, and fresh coffee. Nobody hurried, and everyone agreed that the morning felt unusually calm. Please call me back when you have finished checking the schedule for Thursday.").size(14.0));
                         });
                         db_meter(ui, "Raw mic", self.snap.mic_in_rms, self.snap.mic_in_peak, colors.mic, colors, self.meter_floor_db);
                         ui.add_space(4.0);
-                        ui.label(format!("Good samples: {}/3    Skipped: {}    Time: {:.1}s",
-                            self.snap.enroll_good, self.snap.enroll_rejected, self.snap.enroll_elapsed_ms as f32 / 1000.0));
+                        let needed = self.snap.enroll_needed_ms.max(1) as f32;
+                        let heard = (self.snap.enroll_speech_ms as f32).min(needed);
+                        let progress = if self.snap.enroll_checking { 1.0 } else { heard / needed };
+                        let text = if self.snap.enroll_checking {
+                            "Building your voice profile…".to_string()
+                        } else {
+                            format!("{:.0} of {:.0} seconds of speech", heard / 1000.0, needed / 1000.0)
+                        };
+                        ui.add(egui::ProgressBar::new(progress).text(text));
                         ui.label(RichText::new(&self.snap.target_status).size(12.0).color(colors.text_muted));
                         ui.add_space(8.0);
                         if ui.button("Cancel enrollment").clicked() {
@@ -1592,7 +1651,7 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                         } else {
                             ui.label(RichText::new("Voice profile ready").size(16.0).strong().color(colors.ok));
                             ui.add_space(6.0);
-                            ui.label("Target Voice is now enabled. Discord will receive the cleaned microphone feed.");
+                            ui.label("My voice is ready. Voice Lock starts in a moment: watch the Match bar on the mic panel while you talk.");
                             ui.label("You can change the voice mode at any time without deleting this profile.");
                         }
                         ui.add_space(8.0);

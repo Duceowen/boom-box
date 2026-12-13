@@ -12,3 +12,6 @@ description = "Channel mixer and app routing rules. No sound-card code."
 [dependencies]
 boombox-dsp = { workspace = true }
 boombox-config = { workspace = true }
+
+[dev-dependencies]
+log = "0.4"

@@ -1,0 +1,16 @@
+VoxLock
+Copyright 2026 Arbaz Siddiqui
+https://github.com/arbazsiddiqui/voxlock
+
+The VoxLock model weights are fine-tuned from the REAL-TSE tfmap_context_causal_100 baseline checkpoint, trained by
+Ke Zhang and released through the REAL-TSE WeSep project (https://github.com/REAL-TSE/wesep-real-tse). Ke Zhang has
+confirmed that the inference code he wrote and the parameters he trained are available under Apache-2.0. This
+notice is attribution only and does not imply endorsement by the REAL-TSE organizers.
+
+Additional notices for VoxLock SVD 7.49M by Hansda
+
+This release keeps three recurrent separator blocks and uses truncated SVD on mask and enrollment projections.
+The weights were distilled and fine-tuned on mixtures with independent speaker enrollment. This release includes
+the resulting FP32, FP16 and INT8 streaming exports for ONNX Runtime.
+
+See examples/ATTRIBUTION.md for example audio sources and licenses.

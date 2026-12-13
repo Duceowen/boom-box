@@ -22,6 +22,7 @@ ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dy
 realfft = "3.5"
 # Lock-free queue from the audio thread to the voiceprint check.
 rtrb = "0.3"
+log = "0.4"
 
 [dev-dependencies]
 serde_json = { workspace = true }

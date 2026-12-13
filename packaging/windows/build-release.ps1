@@ -22,12 +22,17 @@ $stage = Join-Path $env:TEMP "boombox-$version-release-stage"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $stage 'models') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $stage 'models\voxlock') | Out-Null
 
 $copies = @(
     @{ From = $Exe; To = 'boom-box.exe' },
     @{ From = (Join-Path $root 'assets\boombox.ico'); To = 'boombox.ico' },
     @{ From = (Join-Path $root 'assets\boombox.png'); To = 'boombox.png' },
     @{ From = (Join-Path $root 'assets\models\voxceleb_resnet34_LM.onnx'); To = 'models\voxceleb_resnet34_LM.onnx' },
+    @{ From = (Join-Path $root 'assets\models\voxlock\enroll.onnx'); To = 'models\voxlock\enroll.onnx' },
+    @{ From = (Join-Path $root 'assets\models\voxlock\chunk_int8.onnx'); To = 'models\voxlock\chunk_int8.onnx' },
+    @{ From = (Join-Path $root 'assets\models\voxlock\LICENSE'); To = 'models\voxlock\LICENSE' },
+    @{ From = (Join-Path $root 'assets\models\voxlock\NOTICE'); To = 'models\voxlock\NOTICE' },
     @{ From = (Join-Path $root 'LICENSE'); To = 'LICENSE' },
     @{ From = (Join-Path $root 'THIRD_PARTY.md'); To = 'THIRD_PARTY.md' },
     @{ From = (Join-Path $root 'STANDALONE.md'); To = 'STANDALONE.md' },

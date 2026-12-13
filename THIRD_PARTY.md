@@ -8,13 +8,14 @@ GPL-3.0-only would also combine with these terms. GPL-2.0-only would not: Apache
 
 ## Voice models
 
-The noise models are embedded in the binary. The voiceprint model is bundled unmodified under `models/` and is loaded only while My voice is active.
+The noise models are embedded in the binary. The voiceprint and Voice Lock models are bundled unmodified under `models/` and are loaded only while My voice is active.
 
 | Piece | What we use | License | Notes |
 | --- | --- | --- | --- |
 | Microphone noise reduction | `nnnoiseless` 0.5.2 | BSD-3-Clause | A Rust port of RNNoise. RNNoise itself is BSD-3-Clause (Xiph.Org). |
 | My voice, noise model | `dfn3_rs` 0.1.2 | MIT OR Apache-2.0 | Independent DeepFilterNet3 inference. The crate's `NOTICE` says the upstream DeepFilterNet code and weights (revision `7b14b895fe7fc42cab72b4a4c1e49c982bd6404b`) are MIT OR Apache-2.0, and that the packed weights are reordered, padded, and partly stored as 16-bit floats. |
 | My voice, voiceprint | WeSpeaker `voxceleb_resnet34_LM.onnx` | CC BY 4.0 | Unmodified 26,530,309-byte model from `Wespeaker/wespeaker-voxceleb-resnet34-LM`, revision `f0c48c298fd835726c27956a5d617bad7115627e`, SHA-256 `7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068`. Trained on VoxCeleb2; see https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM and https://creativecommons.org/licenses/by/4.0/. |
+| My voice, Voice Lock | VoxLock SVD 7.49M, `enroll.onnx` and `chunk_int8.onnx` | Apache-2.0 | Unmodified INT8 ONNX files from https://huggingface.co/Hansda/VoxLock-SVD-7.49M, a distilled student of VoxLock by Arbaz Siddiqui (https://github.com/arbazsiddiqui/voxlock, https://huggingface.co/arbazsiddiqui/voxlock). The Apache-2.0 licence and the NOTICE (which credits the REAL-TSE baseline by Ke Zhang) ship beside the files in `models/voxlock/`. Boom-Box uses the model only as a side check of who is talking; its audio output is never heard. |
 
 BSD-3-Clause, MIT, Apache-2.0, and CC BY 4.0 are compatible with GPL-3.0. We keep their notices by shipping this file and by not stripping attribution from the crates Cargo vendors into the binary's source tree. Anyone who redistributes Boom-Box should keep this file with the binary.
 

@@ -28,7 +28,7 @@ Two modes, both offline:
 | Microphone | Your microphone as it is. Optional light noise reduction (RNNoise, `nnnoiseless`) for fans, hiss and keyboards. | none, or about 20 ms with noise reduction |
 | My voice | Removes room noise (DeepFilterNet3, `dfn3_rs`), then turns the mic down while a voice that is not yours is talking. | about 40 ms |
 
-My voice needs a short enrollment. Your voiceprint stays on this computer. It never holds your audio back: it plays at once, and it fades the mic down once the voice it has heard over the last half second has looked like someone else's twice in a row. A single odd check does not mute you. The trade-off is that when someone else starts talking after a pause, roughly the first half second of them gets through.
+My voice needs about 12 seconds of enrollment (reading aloud). Your voice profile stays on this computer. It never holds your audio back: your voice plays at once at full 48 kHz quality, and a side check (Voice Lock, a speaker-extraction model run on a 16 kHz copy) turns the mic down while someone else is talking. In tests it turned another talker 20 dB down within about 0.3-0.4 s of them starting, and then kept them about 30 dB down. If Voice Lock is missing or falls behind, the older voiceprint check takes over. Someone talking at the same time as you can be turned down, but not removed completely. The mic panel shows a live Match bar and some Discord settings tips.
 
 ## Headphone sound
 

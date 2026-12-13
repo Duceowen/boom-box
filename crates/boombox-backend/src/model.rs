@@ -38,8 +38,16 @@ pub struct Snapshot {
     pub status: String,
     pub target_status: String,
     pub enroll_active: bool,
-    pub enroll_good: u32,
-    pub enroll_rejected: u32,
+    /// Speech heard while enrolling, and how much is needed (ms).
+    pub enroll_speech_ms: u32,
+    pub enroll_needed_ms: u32,
+    /// Enough speech was heard; the profile is being built.
+    pub enroll_checking: bool,
+    /// My voice, live: how open the microphone is (0 to 1), what decides
+    /// (oombox_dsp::MatchSource::to_u8), and whether someone is talking.
+    pub target_open: f32,
+    pub target_source: u8,
+    pub target_speaking: bool,
     pub enroll_elapsed_ms: u32,
     pub enroll_peak: f32,
     pub warning: Option<String>,
@@ -81,8 +89,12 @@ impl Default for Snapshot {
             status: String::new(),
             target_status: String::new(),
             enroll_active: false,
-            enroll_good: 0,
-            enroll_rejected: 0,
+            enroll_speech_ms: 0,
+            enroll_needed_ms: 0,
+            enroll_checking: false,
+            target_open: 1.0,
+            target_source: 0,
+            target_speaking: false,
             enroll_elapsed_ms: 0,
             enroll_peak: 0.0,
             warning: None,

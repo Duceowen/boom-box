@@ -542,12 +542,15 @@ impl Config {
         self.mic.voice.target_threshold = self.mic.voice.target_threshold.clamp(0.2, 0.8);
         let had_profile = !self.mic.voice_profile.is_empty();
         self.mic.voice_profile.retain(|value| value.is_finite());
-        // 256 numbers of voiceprint. Older profiles were followed by three
-        // seconds of voice (48,000 samples) for Voice Lock, which is gone.
+        // 256 numbers of voiceprint, optionally followed by your level and
+        // tilt and three seconds of voice for Voice Lock (see
+        // VOICE_PROFILE_LEN). Profiles from the first Voice Lock (256 +
+        // 48,000) came from a different chain: keep only their voiceprint.
         if self.mic.voice_profile.len() == 256 + 48_000 {
             self.mic.voice_profile.truncate(256);
         }
-        if self.mic.voice_profile.len() != 256 {
+        let len = self.mic.voice_profile.len();
+        if len != 256 && len != boombox_dsp::VOICE_PROFILE_LEN {
             // Keep the saved data instead of deleting it. The UI marks it as
             // needing repair, and enrollment can replace it later.
             self.mic.voice_profile_invalid = had_profile;

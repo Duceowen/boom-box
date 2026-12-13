@@ -99,8 +99,12 @@ struct Shared {
     target_enroll_cancel: AtomicBool,
     target_enrollment: Mutex<Option<Result<Vec<f32>, String>>>,
     enroll_active: AtomicBool,
-    enroll_good: AtomicU32,
-    enroll_rejected: AtomicU32,
+    enroll_speech: AtomicU32,
+    enroll_needed: AtomicU32,
+    enroll_checking: AtomicBool,
+    target_open: AtomicU32,
+    target_source: AtomicU32,
+    target_speaking: AtomicBool,
     enroll_elapsed: AtomicU32,
     enroll_peak: AtomicU32,
     warning: Mutex<Option<String>>,
@@ -186,8 +190,12 @@ impl Session {
             target_enroll: AtomicBool::new(false),
             target_enroll_cancel: AtomicBool::new(false),
             enroll_active: AtomicBool::new(false),
-            enroll_good: AtomicU32::new(0),
-            enroll_rejected: AtomicU32::new(0),
+            enroll_speech: AtomicU32::new(0),
+            enroll_needed: AtomicU32::new(0),
+            enroll_checking: AtomicBool::new(false),
+            target_open: AtomicU32::new(1.0f32.to_bits()),
+            target_source: AtomicU32::new(0),
+            target_speaking: AtomicBool::new(false),
             enroll_elapsed: AtomicU32::new(0),
             enroll_peak: AtomicU32::new(0),
             target_enrollment: Mutex::new(None),
@@ -286,8 +294,12 @@ impl Session {
                 .unwrap_or_default(),
             target_status: lock_string(&self.shared.target_status),
             enroll_active: self.shared.enroll_active.load(Ordering::Relaxed),
-            enroll_good: self.shared.enroll_good.load(Ordering::Relaxed),
-            enroll_rejected: self.shared.enroll_rejected.load(Ordering::Relaxed),
+            enroll_speech_ms: self.shared.enroll_speech.load(Ordering::Relaxed),
+            enroll_needed_ms: self.shared.enroll_needed.load(Ordering::Relaxed),
+            enroll_checking: self.shared.enroll_checking.load(Ordering::Relaxed),
+            target_open: load_f32(self.shared.target_open.load(Ordering::Relaxed)),
+            target_source: self.shared.target_source.load(Ordering::Relaxed) as u8,
+            target_speaking: self.shared.target_speaking.load(Ordering::Relaxed),
             enroll_elapsed_ms: self.shared.enroll_elapsed.load(Ordering::Relaxed),
             enroll_peak: load_f32(self.shared.enroll_peak.load(Ordering::Relaxed)),
             warning: self.shared.warning.lock().ok().and_then(|g| g.clone()),
@@ -1312,8 +1324,13 @@ fn engine(
         }
         let info = mixer.target_enrollment_info();
         shared.enroll_active.store(info.active, Ordering::Relaxed);
-        shared.enroll_good.store(info.good, Ordering::Relaxed);
-        shared.enroll_rejected.store(info.rejected, Ordering::Relaxed);
+        shared.enroll_speech.store(info.speech_ms, Ordering::Relaxed);
+        shared.enroll_needed.store(info.needed_ms, Ordering::Relaxed);
+        shared.enroll_checking.store(info.checking, Ordering::Relaxed);
+        let live = mixer.target_match();
+        shared.target_open.store(store_f32(live.openness), Ordering::Relaxed);
+        shared.target_source.store(u32::from(live.source.to_u8()), Ordering::Relaxed);
+        shared.target_speaking.store(live.speaking, Ordering::Relaxed);
         shared.enroll_elapsed.store(info.elapsed_ms, Ordering::Relaxed);
         shared.enroll_peak.store(store_f32(info.peak), Ordering::Relaxed);
         let mut capture_sum = 0.0f32;

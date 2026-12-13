@@ -322,6 +322,7 @@ name = "boombox-dsp"
 version = "0.5.1"
 dependencies = [
  "dfn3_rs",
+ "log",
  "nnnoiseless",
  "ort",
  "realfft",
@@ -338,6 +339,7 @@ version = "0.5.1"
 dependencies = [
  "boombox-config",
  "boombox-dsp",
+ "log",
 ]
 
 [[package]]

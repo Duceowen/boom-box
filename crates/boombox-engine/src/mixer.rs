@@ -398,6 +398,11 @@ impl Mixer {
         self.mic.target.status()
     }
 
+    /// My voice's live decision, for the match indicator.
+    pub fn target_match(&self) -> boombox_dsp::MatchInfo {
+        self.mic.target.match_info()
+    }
+
     pub fn snap(&mut self, params: &DspParams) {
         let targets = targets(params);
         for (strip, (hp, stream)) in self.strips.iter_mut().zip(targets) {

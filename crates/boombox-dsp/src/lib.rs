@@ -19,6 +19,7 @@ mod speaker;
 mod spectrum;
 mod surround;
 mod voice;
+mod voxlock;
 
 pub use biquad::{Biquad, FilterKind};
 pub use dynamics::{AutoLeveler, Compressor, CompressorParams, Gate, GateParams};
@@ -27,7 +28,7 @@ pub use eq::{EqBand, EqSettings, StereoEq, MAX_BANDS};
 pub use headphone::{
     BassMode, Crossfeed, HeadphoneChain, HeadphoneParams, HeadsetProfile, LIMITER_LOOKAHEAD,
 };
-pub use speaker::{EnrollmentInfo, TargetVoiceGate};
+pub use speaker::{EnrollmentInfo, MatchInfo, MatchSource, TargetVoiceGate, PROFILE_LEN as VOICE_PROFILE_LEN};
 pub use spectrum::{Spectrum, SPECTRUM_BANDS, SPECTRUM_LABELS};
 pub use surround::{SurroundToHeadphones, SURROUND_CHANNELS};
 pub use voice::{MicType, VoiceCleaner, VoiceMode, VoiceParams};
