@@ -732,29 +732,107 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
         let eq = match edit.channel { Some(index) => &mut self.config.channels[index].eq, None => &mut self.config.mic.eq };
         let mut settings = *eq;
         let mut changed = false;
+
+        // Whole-EQ row: on/off and a preset, with what the preset does.
+        let current = boombox_config::matching_preset_key(&settings);
         ui.horizontal(|ui| {
             let mut enabled = settings.enabled;
             if ui.checkbox(&mut enabled, self.t("eq.enable")).changed() { settings.enabled = enabled; changed = true; }
-            let preset_name = boombox_config::matching_preset_name(&settings).map(|name| preset_key(name).to_string()).unwrap_or_else(|| "preset.custom".into());
-            let mut picked = preset_name.clone();
-            egui::ComboBox::from_id_salt("preset-inline").selected_text(self.t(&preset_name)).show_ui(ui, |ui| {
-                for preset in boombox_config::eq_presets() { let key = preset_key(preset.name); ui.selectable_value(&mut picked, key.to_string(), self.t(key)); }
+            ui.add_space(12.0);
+            ui.label(self.t("eq.preset"));
+            let shown = current.map(|key| self.t(&format!("preset.{key}"))).unwrap_or_else(|| self.t("preset.custom"));
+            let mut picked: Option<&'static str> = None;
+            egui::ComboBox::from_id_salt("preset-inline").selected_text(shown).width(150.0).show_ui(ui, |ui| {
+                for preset in boombox_config::eq_presets() {
+                    let item = ui.selectable_label(current == Some(preset.key), self.t(&format!("preset.{}", preset.key)))
+                        .on_hover_text(self.t(&format!("preset.{}.hint", preset.key)));
+                    if item.clicked() { picked = Some(preset.key); }
+                }
             });
-            if picked != preset_name {
-                if let Some(preset) = boombox_config::eq_presets().into_iter().find(|p| preset_key(p.name) == picked) { settings = preset.eq; changed = true; }
+            if let Some(key) = picked {
+                if let Some(preset) = boombox_config::eq_presets().into_iter().find(|p| p.key == key) { settings = preset.eq; changed = true; }
+            }
+            if let Some(key) = current {
+                ui.label(RichText::new(self.t(&format!("preset.{key}.hint"))).size(11.5).color(colors.text_muted));
             }
         });
-        eq_plot(ui, &mut settings, &mut self.band, colors, &mut changed);
-        let band = &mut settings.bands[self.band.min(settings.bands.len().saturating_sub(1))];
-        ui.horizontal(|ui| {
-            let mut enabled = band.enabled; if ui.checkbox(&mut enabled, self.t("eq.enable")).changed() { band.enabled = enabled; changed = true; }
-            let mut kind = band.kind;
-            egui::ComboBox::from_id_salt("kind-inline").selected_text(self.t(filter_key(kind))).show_ui(ui, |ui| { for c in FilterKind::all() { ui.selectable_value(&mut kind, c, self.t(filter_key(c))); } });
-            if kind != band.kind { band.kind = kind; changed = true; }
+        ui.add_space(4.0);
+
+        let zones = [self.t("eq.zone.bass"), self.t("eq.zone.mids"), self.t("eq.zone.treble")];
+        eq_plot(ui, &mut settings, &mut self.band, colors, &mut changed, &zones);
+        ui.label(RichText::new(self.t("eq.drag_hint")).size(11.0).color(colors.text_muted));
+        ui.add_space(6.0);
+
+        // Band picker: every band is reachable without hunting for its dot.
+        let last = settings.bands.len().saturating_sub(1);
+        self.band = self.band.min(last);
+        ui.horizontal_wrapped(|ui| {
+            for (index, band) in settings.bands.iter().enumerate() {
+                let text = RichText::new(format!("{}", index + 1)).color(if band.enabled { colors.text } else { colors.text_muted });
+                let hover = format!("{} · {}", self.t(filter_key(band.kind)), format_hz(band.frequency_hz));
+                if ui.selectable_label(self.band == index, text).on_hover_text(hover).clicked() { self.band = index; }
+            }
         });
-        let mut freq = band.frequency_hz; if ui.add(Slider::new(&mut freq, 20.0..=20_000.0).logarithmic(true).text(self.t("eq.frequency"))).changed() { band.frequency_hz = freq; changed = true; }
-        let mut gain = band.gain_db; if ui.add(Slider::new(&mut gain, -18.0..=18.0).text(self.t("eq.gain"))).changed() { band.gain_db = gain; changed = true; }
-        let mut q = band.q; if ui.add(Slider::new(&mut q, 0.2..=10.0).text(self.t("eq.width"))).changed() { band.q = q; changed = true; }
+        ui.add_space(4.0);
+
+        let index = self.band;
+        let flat = boombox_dsp::EqSettings::flat().bands[index];
+        let band = &mut settings.bands[index];
+        Frame::new().fill(colors.panel).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(self.t("eq.band").replace("{n}", &(index + 1).to_string())).size(15.0).strong().color(colors.accent));
+                ui.add_space(8.0);
+                let mut kind = band.kind;
+                egui::ComboBox::from_id_salt("kind-inline").selected_text(self.t(filter_key(kind))).width(220.0).show_ui(ui, |ui| {
+                    for c in FilterKind::all() { ui.selectable_value(&mut kind, c, self.t(filter_key(c))); }
+                }).response.on_hover_text(self.t("eq.kind"));
+                if kind != band.kind { band.kind = kind; changed = true; }
+                let mut enabled = band.enabled;
+                if ui.checkbox(&mut enabled, self.t("eq.band_on")).changed() { band.enabled = enabled; changed = true; }
+                if ui.button(self.t("eq.reset_band")).clicked() && *band != flat { *band = flat; changed = true; }
+            });
+            ui.add_space(6.0);
+            ui.spacing_mut().slider_width = (ui.available_width() - 190.0).clamp(180.0, 460.0);
+            let has_gain = !matches!(band.kind, FilterKind::LowPass | FilterKind::HighPass);
+            egui::Grid::new("eq-band-grid").num_columns(2).spacing([14.0, 2.0]).show(ui, |ui| {
+                ui.label(RichText::new(self.t("eq.frequency")).strong());
+                let mut freq = band.frequency_hz;
+                let slider = Slider::new(&mut freq, 20.0..=20_000.0).logarithmic(true)
+                    .custom_formatter(|v, _| format_hz(v as f32))
+                    .custom_parser(parse_hz);
+                if ui.add(slider).on_hover_text(self.t("eq.frequency.hint")).changed() { band.frequency_hz = freq; changed = true; }
+                ui.end_row();
+                ui.label("");
+                ui.label(RichText::new(self.t("eq.frequency.hint")).size(11.0).color(colors.text_muted));
+                ui.end_row();
+
+                ui.label(RichText::new(self.t("eq.gain")).strong());
+                let mut gain = band.gain_db;
+                let slider = Slider::new(&mut gain, -18.0..=18.0).step_by(0.5).trailing_fill(false)
+                    .custom_formatter(|v, _| format!("{v:+.1} dB"));
+                if ui.add_enabled(has_gain, slider).on_hover_text(self.t("eq.gain.hint")).changed() { band.gain_db = gain; changed = true; }
+                ui.end_row();
+                ui.label("");
+                let gain_hint = if has_gain { self.t("eq.gain.hint") } else { self.t("eq.gain.none") };
+                ui.label(RichText::new(gain_hint).size(11.0).color(colors.text_muted));
+                ui.end_row();
+
+                ui.label(RichText::new(self.t("eq.width")).strong());
+                let mut q = band.q;
+                let words = [self.t("eq.width.narrow"), self.t("eq.width.medium"), self.t("eq.width.wide")];
+                // Reversed so that moving right makes the band wider (a lower Q).
+                let slider = Slider::new(&mut q, 10.0..=0.2).logarithmic(true)
+                    .custom_formatter(|v, _| {
+                        let word = if v >= 3.0 { &words[0] } else if v >= 0.9 { &words[1] } else { &words[2] };
+                        format!("{word} (Q {v:.1})")
+                    });
+                if ui.add(slider).on_hover_text(self.t("eq.width.hint")).changed() { band.q = q; changed = true; }
+                ui.end_row();
+                ui.label("");
+                ui.label(RichText::new(self.t("eq.width.hint")).size(11.0).color(colors.text_muted));
+                ui.end_row();
+            });
+        });
         if changed { match edit.channel { Some(index) => self.config.channels[index].eq = settings, None => self.config.mic.eq = settings } self.push(); }
     }
 
@@ -1770,13 +1848,31 @@ fn paint_shape(ui: &mut Ui, form: Form, center: Pos2, size: Vec2, rotate: f32, c
     }
 }
 
-fn eq_plot(ui: &mut Ui, settings: &mut boombox_dsp::EqSettings, selected: &mut usize, colors: &Colors, changed: &mut bool) {
-    let desired = Vec2::new(ui.available_width(), 180.0);
-    let (rect, response) = ui.allocate_exact_size(desired, Sense::click_and_drag());
-    ui.painter().rect_filled(rect, CornerRadius::same(8), colors.bg);
+fn eq_plot(ui: &mut Ui, settings: &mut boombox_dsp::EqSettings, selected: &mut usize, colors: &Colors, changed: &mut bool, zones: &[String; 3]) {
+    let desired = Vec2::new(ui.available_width(), 210.0);
+    let (outer, response) = ui.allocate_exact_size(desired, Sense::click_and_drag());
+    let painter = ui.painter();
+    painter.rect_filled(outer, CornerRadius::same(8), colors.bg);
+    // Room for the dB scale on the left and the Hz scale at the bottom.
+    let rect = Rect::from_min_max(outer.min + Vec2::new(34.0, 18.0), outer.max - Vec2::new(10.0, 18.0));
+    let small = egui::FontId::proportional(10.0);
+    // Bass / voices / treble bands behind the curve.
+    for (i, (from, to)) in [(20.0_f32, 250.0_f32), (250.0, 4_000.0), (4_000.0, 20_000.0)].into_iter().enumerate() {
+        let zone = Rect::from_x_y_ranges(freq_to_x(from, rect)..=freq_to_x(to, rect), outer.top()..=rect.bottom());
+        if i == 1 { painter.rect_filled(zone, CornerRadius::ZERO, colors.panel.gamma_multiply(0.45)); }
+        painter.text(Pos2::new(zone.center().x, outer.top() + 3.0), egui::Align2::CENTER_TOP, &zones[i], small.clone(), colors.text_muted);
+    }
     for db in [-18.0_f32, -12.0, -6.0, 0.0, 6.0, 12.0, 18.0] {
         let y = db_to_y(db, rect);
-        ui.painter().line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(1.0_f32, if (db.abs()) < 0.1 { colors.hairline } else { colors.hairline.gamma_multiply(0.35) }));
+        painter.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(1.0_f32, if (db.abs()) < 0.1 { colors.hairline } else { colors.hairline.gamma_multiply(0.35) }));
+        if db.abs() < 13.0 {
+            painter.text(Pos2::new(rect.left() - 6.0, y), egui::Align2::RIGHT_CENTER, if db == 0.0 { "0".to_string() } else { format!("{db:+.0}") }, small.clone(), colors.text_muted);
+        }
+    }
+    for hz in [50.0_f32, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 10_000.0] {
+        let x = freq_to_x(hz, rect);
+        painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.0_f32, colors.hairline.gamma_multiply(0.35)));
+        painter.text(Pos2::new(x, rect.bottom() + 3.0), egui::Align2::CENTER_TOP, format_hz(hz).replace(" Hz", "").replace(" kHz", "k"), small.clone(), colors.text_muted);
     }
     let mut pts = Vec::new();
     let n = 240;
@@ -1786,28 +1882,59 @@ fn eq_plot(ui: &mut Ui, settings: &mut boombox_dsp::EqSettings, selected: &mut u
         let db = response_db(settings, freq, SAMPLE_RATE as f32);
         pts.push(Pos2::new(freq_to_x(freq, rect), db_to_y(db, rect)));
     }
-    if pts.len() >= 2 { ui.painter().add(egui::Shape::line(pts, Stroke::new(2.0_f32, colors.accent))); }
+    let curve = if settings.enabled { colors.accent } else { colors.text_muted };
+    if pts.len() >= 2 { painter.add(egui::Shape::line(pts, Stroke::new(2.0_f32, curve))); }
+    let dot_y = |band: &boombox_dsp::EqBand| if matches!(band.kind, FilterKind::LowPass | FilterKind::HighPass) { db_to_y(0.0, rect) } else { db_to_y(band.gain_db, rect) };
     for (index, band) in settings.bands.iter().enumerate() {
-        if !band.enabled { continue; }
-        let pos = Pos2::new(freq_to_x(band.frequency_hz, rect), db_to_y(band.gain_db, rect));
-        let c = if index == *selected { colors.accent } else { colors.text_muted };
-        ui.painter().circle_filled(pos, if index == *selected { 6.0 } else { 4.0 }, c);
+        let pos = Pos2::new(freq_to_x(band.frequency_hz, rect), dot_y(band));
+        let chosen = index == *selected;
+        if !band.enabled && !chosen { continue; }
+        let radius = if chosen { 9.0 } else { 7.0 };
+        let fill = if chosen { colors.accent } else if band.enabled { colors.hairline } else { colors.bg };
+        painter.circle(pos, radius, fill, Stroke::new(1.0_f32, if chosen { colors.text } else { colors.text_muted }));
+        painter.text(pos, egui::Align2::CENTER_CENTER, format!("{}", index + 1), egui::FontId::proportional(9.5), if chosen { colors.accent_ink } else { colors.text });
     }
     if let Some(pointer) = response.interact_pointer_pos() {
         let mut best = *selected;
         let mut best_d = f32::MAX;
         for (index, band) in settings.bands.iter().enumerate() {
-            let pos = Pos2::new(freq_to_x(band.frequency_hz, rect), db_to_y(band.gain_db, rect));
+            if !band.enabled && index != *selected { continue; }
+            let pos = Pos2::new(freq_to_x(band.frequency_hz, rect), dot_y(band));
             let d = pos.distance(pointer);
             if d < best_d { best_d = d; best = index; }
         }
-        if response.clicked() || best_d < 28.0 { *selected = best; }
-        if response.dragged() && best_d < 36.0 {
-            settings.bands[*selected].frequency_hz = x_to_freq(pointer.x, rect).clamp(20.0, 20_000.0);
-            settings.bands[*selected].gain_db = y_to_db(pointer.y, rect).clamp(-18.0, 18.0);
-            settings.bands[*selected].enabled = true;
+        if response.drag_started() || response.clicked() { if best_d < 28.0 { *selected = best; } }
+        if response.dragged() {
+            let band = &mut settings.bands[*selected];
+            band.frequency_hz = x_to_freq(pointer.x, rect).clamp(20.0, 20_000.0);
+            if !matches!(band.kind, FilterKind::LowPass | FilterKind::HighPass) {
+                band.gain_db = (y_to_db(pointer.y, rect).clamp(-18.0, 18.0) * 2.0).round() / 2.0;
+            }
+            band.enabled = true;
             *changed = true;
         }
+    }
+}
+
+/// "80 Hz", "1.25 kHz", "12 kHz".
+fn format_hz(hz: f32) -> String {
+    if hz >= 10_000.0 {
+        format!("{:.0} kHz", hz / 1_000.0)
+    } else if hz >= 1_000.0 {
+        let k = format!("{:.2}", hz / 1_000.0);
+        format!("{} kHz", k.trim_end_matches('0').trim_end_matches('.'))
+    } else {
+        format!("{hz:.0} Hz")
+    }
+}
+
+/// Accepts what [`format_hz`] writes, and plain numbers: "1.2k", "1.2 kHz", "800".
+fn parse_hz(text: &str) -> Option<f64> {
+    let t = text.trim().to_ascii_lowercase().replace("hz", "");
+    let t = t.trim();
+    match t.strip_suffix('k') {
+        Some(k) => k.trim().parse::<f64>().ok().map(|v| v * 1_000.0),
+        None => t.parse::<f64>().ok(),
     }
 }
 
@@ -1830,20 +1957,11 @@ fn y_to_db(y: f32, rect: Rect) -> f32 {
 
 fn filter_key(kind: FilterKind) -> &'static str {
     match kind {
-        FilterKind::Peak => "eq.peaking",
-        FilterKind::LowShelf => "eq.low_shelf",
-        FilterKind::HighShelf => "eq.high_shelf",
-        FilterKind::LowPass => "eq.low_pass",
-        FilterKind::HighPass => "eq.high_pass",
-    }
-}
-fn preset_key(name: &str) -> &'static str {
-    match name {
-        "Flat" => "preset.flat",
-        "Bass Boost" => "preset.bass",
-        "Voice" => "preset.voice",
-        "FPS Footsteps" => "preset.fps",
-        _ => "preset.custom",
+        FilterKind::Peak => "filter.peak",
+        FilterKind::LowShelf => "filter.low_shelf",
+        FilterKind::HighShelf => "filter.high_shelf",
+        FilterKind::LowPass => "filter.low_pass",
+        FilterKind::HighPass => "filter.high_pass",
     }
 }
 
@@ -1924,4 +2042,24 @@ fn init_tray(_ctx: egui::Context) -> Option<TrayState> { None }
 fn tray_icon_icon() -> Option<tray_icon::Icon> {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/boombox.png")).ok()?;
     tray_icon::Icon::from_rgba(icon.rgba, icon.width, icon.height).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_hz, parse_hz};
+
+    #[test]
+    fn hz_text_reads_naturally_and_parses_back() {
+        assert_eq!(format_hz(80.0), "80 Hz");
+        assert_eq!(format_hz(1_000.0), "1 kHz");
+        assert_eq!(format_hz(1_250.0), "1.25 kHz");
+        assert_eq!(format_hz(2_500.0), "2.5 kHz");
+        assert_eq!(format_hz(12_000.0), "12 kHz");
+        for hz in [80.0_f32, 1_250.0, 2_500.0, 12_000.0] {
+            assert_eq!(parse_hz(&format_hz(hz)), Some(hz as f64));
+        }
+        assert_eq!(parse_hz("1.2k"), Some(1_200.0));
+        assert_eq!(parse_hz(" 800 "), Some(800.0));
+        assert_eq!(parse_hz("loud"), None);
+    }
 }

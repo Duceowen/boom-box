@@ -287,6 +287,12 @@ pub fn hex(text: &str) -> Result<Color32, String> {
     ))
 }
 
+/// `a` moved `t` of the way toward `b`, per channel.
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let ch = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()))
+}
+
 pub fn apply(ctx: &egui::Context, colors: &Colors) {
     let mut visuals = Visuals::dark();
     visuals.window_fill = colors.bg_elevated;
@@ -295,16 +301,21 @@ pub fn apply(ctx: &egui::Context, colors: &Colors) {
     visuals.faint_bg_color = colors.panel;
     visuals.widgets.noninteractive.bg_fill = colors.panel;
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, colors.text_muted);
-    visuals.widgets.inactive.bg_fill = colors.panel;
+    // `bg_fill` is the slider track, slider knob and checkbox box. In the panel
+    // color they disappeared into the panel behind them, so they get a lighter
+    // tone; buttons and drop-downs keep the panel color (`weak_bg_fill`).
+    visuals.widgets.inactive.bg_fill = mix(colors.panel, colors.text_muted, 0.38);
     visuals.widgets.inactive.weak_bg_fill = colors.panel;
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, colors.text_muted);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, mix(colors.text_muted, colors.text, 0.45));
     visuals.widgets.hovered.bg_fill = Color32::from_rgb(35, 39, 49);
     visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(35, 39, 49);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, colors.text);
     visuals.widgets.active.bg_fill = colors.accent.gamma_multiply(0.35);
     visuals.widgets.active.weak_bg_fill = colors.accent.gamma_multiply(0.35);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, colors.text);
-    visuals.selection.bg_fill = colors.accent.gamma_multiply(0.22);
+    // Also the filled part of a slider, up to its knob.
+    visuals.selection.bg_fill = colors.accent.gamma_multiply(0.55);
+    visuals.slider_trailing_fill = true;
     visuals.selection.stroke = Stroke::new(1.0_f32, colors.accent);
     visuals.hyperlink_color = colors.accent;
     visuals.window_stroke = Stroke::new(1.0_f32, colors.hairline);

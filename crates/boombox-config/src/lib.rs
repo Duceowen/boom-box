@@ -1305,46 +1305,43 @@ fn pid_alive(pid: u32) -> bool {
     }
 }
 
-/// Named equalizer starting points. Bands are stored in full, so renaming a
-/// preset later does not change a file the user has already saved.
+/// Named equalizer starting points. Bands are stored in full, so renaming or
+/// removing a preset later does not change a file the user has already saved;
+/// such a file just shows as Custom. `key` names the label (`preset.<key>`)
+/// and its description (`preset.<key>.hint`) in the string catalogs.
 pub struct EqPreset {
-    pub name: &'static str,
+    pub key: &'static str,
     pub eq: EqSettings,
 }
 
-pub fn eq_presets() -> [EqPreset; 14] {
+/// Eight presets that each sound different. There used to be fourteen, and
+/// several were near-copies of each other (three bass lifts, three treble
+/// lifts).
+pub fn eq_presets() -> [EqPreset; 8] {
     [
         EqPreset {
-            name: "Flat",
+            key: "flat",
             eq: EqSettings::flat(),
         },
         EqPreset {
-            name: "Low lift",
+            key: "bass_boost",
             eq: with_gains(|bands| {
-                bands[0].gain_db = 4.5;
-                bands[0].frequency_hz = 90.0;
-                bands[2].gain_db = -1.5;
+                bands[0].gain_db = 6.0;
+                bands[0].frequency_hz = 100.0;
+                bands[1].gain_db = 2.0;
+                bands[1].frequency_hz = 160.0;
             }),
         },
         EqPreset {
-            name: "High air",
+            key: "bass_cut",
             eq: with_gains(|bands| {
-                bands[8].gain_db = 3.5;
-                bands[8].frequency_hz = 10_000.0;
+                bands[0].gain_db = -5.0;
+                bands[0].frequency_hz = 110.0;
+                bands[1].gain_db = -1.5;
             }),
         },
         EqPreset {
-            name: "Focus",
-            eq: with_gains(|bands| {
-                bands[6].gain_db = 3.0;
-                bands[6].frequency_hz = 4_000.0;
-                bands[6].q = 1.3;
-                bands[9].enabled = true;
-                bands[9].frequency_hz = 80.0;
-            }),
-        },
-        EqPreset {
-            name: "Voice",
+            key: "voice",
             eq: with_gains(|bands| {
                 bands[0].gain_db = -2.0;
                 bands[5].gain_db = 2.5;
@@ -1355,48 +1352,21 @@ pub fn eq_presets() -> [EqPreset; 14] {
             }),
         },
         EqPreset {
-            name: "Wide",
+            key: "footsteps",
             eq: with_gains(|bands| {
-                bands[0].gain_db = 2.0;
-                bands[4].gain_db = -1.5;
-                bands[8].gain_db = 2.0;
-            }),
-        },
-        EqPreset {
-            name: "Bass boost",
-            eq: with_gains(|bands| {
-                bands[0].gain_db = 6.0;
+                // Less low rumble and boxy mids, more of the 2-5 kHz detail
+                // where steps, reloads and voices cut through.
+                bands[0].gain_db = -3.0;
                 bands[0].frequency_hz = 100.0;
-                bands[1].gain_db = 2.0;
-                bands[1].frequency_hz = 160.0;
+                bands[2].gain_db = -2.0;
+                bands[2].frequency_hz = 350.0;
+                bands[6].gain_db = 4.0;
+                bands[6].frequency_hz = 3_500.0;
+                bands[6].q = 1.0;
             }),
         },
         EqPreset {
-            name: "Bass cut",
-            eq: with_gains(|bands| {
-                bands[0].gain_db = -5.0;
-                bands[0].frequency_hz = 110.0;
-                bands[1].gain_db = -1.5;
-            }),
-        },
-        EqPreset {
-            name: "Treble boost",
-            eq: with_gains(|bands| {
-                bands[7].gain_db = 2.0;
-                bands[8].gain_db = 4.5;
-                bands[8].frequency_hz = 9_000.0;
-            }),
-        },
-        EqPreset {
-            name: "Treble cut",
-            eq: with_gains(|bands| {
-                bands[7].gain_db = -2.0;
-                bands[8].gain_db = -4.5;
-                bands[8].frequency_hz = 9_000.0;
-            }),
-        },
-        EqPreset {
-            name: "Warm",
+            key: "warm",
             eq: with_gains(|bands| {
                 bands[0].gain_db = 3.0;
                 bands[0].frequency_hz = 120.0;
@@ -1405,7 +1375,7 @@ pub fn eq_presets() -> [EqPreset; 14] {
             }),
         },
         EqPreset {
-            name: "Bright",
+            key: "bright",
             eq: with_gains(|bands| {
                 bands[0].gain_db = -2.0;
                 bands[5].gain_db = 2.0;
@@ -1414,19 +1384,7 @@ pub fn eq_presets() -> [EqPreset; 14] {
             }),
         },
         EqPreset {
-            name: "Gaming",
-            eq: with_gains(|bands| {
-                bands[0].gain_db = 3.5;
-                bands[4].gain_db = -2.0;
-                bands[4].frequency_hz = 1_250.0;
-                bands[4].q = 1.2;
-                bands[6].gain_db = 3.5;
-                bands[6].frequency_hz = 4_000.0;
-                bands[6].q = 1.1;
-            }),
-        },
-        EqPreset {
-            name: "Late night",
+            key: "late_night",
             eq: with_gains(|bands| {
                 bands[0].gain_db = -2.5;
                 bands[4].gain_db = -2.0;
@@ -1444,13 +1402,14 @@ fn with_gains(edit: impl FnOnce(&mut [EqBand; MAX_BANDS])) -> EqSettings {
     eq
 }
 
-pub fn matching_preset_name(eq: &EqSettings) -> Option<&'static str> {
+/// The key of the preset these settings are exactly, if any.
+pub fn matching_preset_key(eq: &EqSettings) -> Option<&'static str> {
     if !eq.enabled {
         return None;
     }
     eq_presets().into_iter().find_map(|preset| {
         if preset_eq_matches(&preset.eq, eq) {
-            Some(preset.name)
+            Some(preset.key)
         } else {
             None
         }
@@ -1682,43 +1641,55 @@ mod tests {
     }
 
     #[test]
-    fn presets_round_trip_their_names() {
+    fn presets_round_trip_their_keys() {
         let presets = eq_presets();
-        assert_eq!(presets.len(), 14);
         for (index, preset) in presets.iter().enumerate() {
-            assert_eq!(matching_preset_name(&preset.eq), Some(preset.name));
+            assert_eq!(matching_preset_key(&preset.eq), Some(preset.key));
             assert!(!presets[..index]
                 .iter()
-                .any(|earlier| earlier.name == preset.name));
+                .any(|earlier| earlier.key == preset.key));
         }
         let mut custom = EqSettings::flat();
         custom.bands[3].gain_db = 1.25;
-        assert_eq!(matching_preset_name(&custom), None);
+        assert_eq!(matching_preset_key(&custom), None);
+    }
+
+    fn preset(key: &str) -> EqSettings {
+        eq_presets().into_iter().find(|preset| preset.key == key).unwrap().eq
     }
 
     #[test]
-    fn bass_and_treble_presets_move_in_opposite_directions() {
+    fn presets_do_what_their_names_say() {
+        let db = |key: &str, hz: f32| boombox_dsp::response_db(&preset(key), hz, 48_000.0);
+        assert!(db("bass_boost", 80.0) > 4.0);
+        assert!(db("bass_cut", 80.0) < -3.0);
+        assert!(db("footsteps", 3_500.0) > 3.0 && db("footsteps", 50.0) < -2.0);
+        assert!(db("voice", 2_500.0) > 2.0 && db("voice", 50.0) < -2.0);
+        assert!(db("bright", 16_000.0) > 2.0 && db("bright", 50.0) < -1.0);
+        assert!(db("warm", 50.0) > 2.0 && db("warm", 2_500.0) < -1.0);
+        assert!(db("late_night", 50.0) < -2.0 && db("late_night", 16_000.0) < -2.0);
+    }
+
+    /// Every two presets differ audibly somewhere: by at least 2 dB at one of
+    /// the frequencies a listener would notice. Near-copies were the reason
+    /// the old list of fourteen read as "all the same".
+    #[test]
+    fn no_two_presets_sound_alike() {
+        let probes = [50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 4_000.0, 8_000.0, 12_000.0];
         let presets = eq_presets();
-        let bass_boost = presets
-            .iter()
-            .find(|preset| preset.name == "Bass boost")
-            .unwrap();
-        let bass_cut = presets
-            .iter()
-            .find(|preset| preset.name == "Bass cut")
-            .unwrap();
-        let treble_boost = presets
-            .iter()
-            .find(|preset| preset.name == "Treble boost")
-            .unwrap();
-        let treble_cut = presets
-            .iter()
-            .find(|preset| preset.name == "Treble cut")
-            .unwrap();
-        assert!(boombox_dsp::response_db(&bass_boost.eq, 80.0, 48_000.0) > 4.0);
-        assert!(boombox_dsp::response_db(&bass_cut.eq, 80.0, 48_000.0) < -3.0);
-        assert!(boombox_dsp::response_db(&treble_boost.eq, 10_000.0, 48_000.0) > 4.0);
-        assert!(boombox_dsp::response_db(&treble_cut.eq, 10_000.0, 48_000.0) < -4.0);
+        for (i, a) in presets.iter().enumerate() {
+            for b in &presets[i + 1..] {
+                let widest = probes
+                    .iter()
+                    .map(|&hz| {
+                        (boombox_dsp::response_db(&a.eq, hz, 48_000.0)
+                            - boombox_dsp::response_db(&b.eq, hz, 48_000.0))
+                        .abs()
+                    })
+                    .fold(0.0f32, f32::max);
+                assert!(widest >= 2.0, "{} and {} differ by only {widest:.1} dB", a.key, b.key);
+            }
+        }
     }
 
     #[test]
@@ -1748,16 +1719,6 @@ mod tests {
         assert_eq!(match_key_for("/usr/bin/firefox", "Firefox"), "firefox");
         assert_eq!(match_key_for("C:\\Games\\Game.exe", "Game"), "game.exe");
         assert_eq!(match_key_for("", "VLC media player"), "vlc media player");
-    }
-
-    #[test]
-    fn focus_preset_actually_changes_the_curve() {
-        let focus = eq_presets()
-            .into_iter()
-            .find(|preset| preset.name == "Focus")
-            .unwrap();
-        assert!(focus.eq.bands[9].enabled);
-        assert!(focus.eq.bands[9].kind == boombox_dsp::FilterKind::HighPass);
     }
 
     #[test]
