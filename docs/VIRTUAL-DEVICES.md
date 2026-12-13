@@ -60,6 +60,29 @@ Unknowns to test in a small prototype first: latency (USB audio runs in
 1 ms packets over a local socket), how stable the clocks are over hours,
 and how Windows names the endpoints.
 
+### Prototype status (2026-12-13)
+
+`crates/boombox-vdev` is a working USB/IP sound card. With usbip-win2
+0.9.8.1 attached, Windows loads its own `wdma_usb.inf` driver and creates
+"Speakers (Boom-Box Prototype)" and "Microphone (Boom-Box Prototype)", and
+a tone played into the speaker comes back out of the microphone
+(`vdev-check`). Not yet clean:
+
+- Windows queues about 100 ms of microphone requests but only one or two
+  playback requests. Completing each playback request exactly on time lets
+  the next one arrive late, and Windows then resets the playback pipe
+  (CLEAR_FEATURE on endpoint 0x01, about 120 times in a 4 s test). The
+  tone comes back too quiet and at the wrong pitch.
+- Next to try: complete playback requests a little early (keep a few ms of
+  slack, as a real controller's schedule does), and report `start_frame`
+  values that a real bus would give (Windows always uses ASAP here).
+- Delay measured at about 60-70 ms, mostly the 100 ms microphone queue.
+- When the card appeared, Windows made it the Communications playback
+  device on its own.
+
+Run `BOOMBOX_VDEV_TRACE=1 boombox-vdev`, attach with
+`usbip attach -r 127.0.0.1 -b 1-1`, then `vdev-check`.
+
 ## Proposed shape (own kernel driver)
 
 Keep the driver as small as possible. It only moves audio between Windows

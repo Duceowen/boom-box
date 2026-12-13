@@ -309,7 +309,8 @@ fn urbs(mut stream: TcpStream, card: Arc<Card>) -> io::Result<()> {
     };
     // Per isochronous endpoint: when its last queued packet completes.
     let mut next_due: [Option<Instant>; 2] = [None, None];
-    let mut frame: u32 = 0;
+    let epoch = Instant::now();
+    let mut traced = [0u32; 2];
     let result = (|| -> io::Result<()> {
         loop {
             let mut header = [0u8; 48];
@@ -338,21 +339,49 @@ fn urbs(mut stream: TcpStream, card: Arc<Card>) -> io::Result<()> {
                     let kind;
                     let mut due = now;
                     if ep == 0 {
-                        kind = match card.control(setup, &data) {
+                        let answer = card.control(setup, &data);
+                        if trace() {
+                            eprintln!(
+                                "t={} control {:02x?} out={:02x?} -> {}",
+                                now.duration_since(epoch).as_millis(),
+                                setup,
+                                data,
+                                match &answer { Ok(reply) => format!("ok {} bytes", reply.len()), Err(s) => format!("status {s}") }
+                            );
+                        }
+                        kind = match answer {
                             Ok(reply) => JobKind::Control(0, reply),
                             Err(status) => JobKind::Control(status, Vec::new()),
                         };
                     } else if iso && (ep == 1 && direction == 0 || ep == 2 && direction == 1) {
+                        if trace() && traced[(ep - 1) as usize] < 40 {
+                            traced[(ep - 1) as usize] += 1;
+                            let sizes: Vec<u32> = packets.iter().map(|p| p.length).collect();
+                            eprintln!(
+                                "t={} iso seq={seqnum} ep={ep} dir={direction} flags={:#x} start={} n={} len={length} sizes={sizes:?} due_ahead={:?}",
+                                now.duration_since(epoch).as_millis(),
+                                word(5),
+                                word(7),
+                                packets.len(),
+                                next_due[(ep - 1) as usize].map(|t| t.saturating_duration_since(now).as_millis())
+                            );
+                        }
+                        if trace() && next_due[(ep - 1) as usize].is_none() {
+                            eprintln!("first iso urb ep={ep} dir={direction} packets={} len={length}", packets.len());
+                        }
                         let slot = &mut next_due[(ep - 1) as usize];
-                        // Fell behind (or first use): start from now.
+                        // Carry on exactly where the last request ended, so
+                        // the stream's frames are back to back. Only after a
+                        // real stall (or on first use) restart from now.
                         let base = match *slot {
-                            Some(t) if t + Duration::from_millis(50) > now => t.max(now - Duration::from_millis(5)),
+                            Some(t) if t + Duration::from_millis(50) > now => t,
                             _ => now,
                         };
                         due = base + Duration::from_millis(packets.len() as u64);
                         *slot = Some(due);
-                        let start_frame = frame;
-                        frame = frame.wrapping_add(packets.len() as u32);
+                        // USB frame numbers come from one bus clock (1 ms per
+                        // frame), not a counter shared by the two streams.
+                        let start_frame = (base.saturating_duration_since(epoch).as_millis() as u32).wrapping_add(1000);
                         if direction == 0 {
                             for p in &packets {
                                 let start = p.offset as usize;
@@ -378,6 +407,9 @@ fn urbs(mut stream: TcpStream, card: Arc<Card>) -> io::Result<()> {
                     let before = q.jobs.len();
                     q.jobs.retain(|job| job.seqnum != target);
                     let status = if q.jobs.len() < before { ECONNRESET } else { 0 };
+                    if trace() {
+                        eprintln!("t={} unlink seq={target} -> {status}", epoch.elapsed().as_millis());
+                    }
                     q.jobs.push(Job { due: Instant::now(), seqnum, kind: JobKind::Unlink(status) });
                     wake.notify_one();
                 }
@@ -394,6 +426,12 @@ fn urbs(mut stream: TcpStream, card: Arc<Card>) -> io::Result<()> {
     }
     let _ = sender.join();
     result
+}
+
+/// Set BOOMBOX_VDEV_TRACE=1 to print every control request.
+fn trace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BOOMBOX_VDEV_TRACE").is_some())
 }
 
 fn push(queue: &(Mutex<Queue>, Condvar), job: Job) {
