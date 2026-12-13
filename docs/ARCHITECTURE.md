@@ -24,7 +24,7 @@ The rings are single-producer queues (`rtrb`). The mixer copies a `DspParams` va
 `boombox-engine` is the mixer and the routing table.
 
 - Four stereo inputs, a mono microphone (the two mic channels are averaged), a headphone bus, a capture-mix bus, and a microphone output.
-- Headphone gain is channel volume × mute × master, and for Game and Chat also × the balance. The capture mix uses the same volume and mute, and ignores the balance unless the setting says otherwise. It also ignores the headphone master, so turning your headphones down does not turn a capture down.
+- Headphone gain is channel volume × mute × master, and for Game and Chat also × the balance. The capture mix (Streamer Mode's stream mix) has its own levels: each channel's stream fader × the stream master, and 0 for a channel left off the stream (by default only Game is on). Mute takes a channel off both. It ignores the balance unless the setting says otherwise, and ignores the headphone master, so turning your headphones down does not turn a capture down. The cleaned microphone is added at its own stream level when it is on the stream. On Windows the mix is played to the device picked under Settings → Stream mix, never the headphones, the mic cable or the "Move apps to" device.
 - Balance: `-1` is all game, `+1` is all chat, `0` leaves both alone.
 - Routing is a pure function. A remembered pin wins. If there is no pin and "send new apps to Game" is on, the app is moved to Game. Boom-Box's own streams are never moved, which is what stops the mix from feeding back into itself. A pin of "Direct" uses the real output, and is refused if that output is one of Boom-Box's own devices.
 
