@@ -360,6 +360,10 @@ pub struct Config {
     /// Mic and Stream). Needs usbip-win2.
     #[serde(default)]
     pub windows_virtual_devices: bool,
+    /// Windows: turn 7.1 played into Boom-Box Game into 3D sound for
+    /// headphones. Off: a plain fold-down to stereo.
+    #[serde(default = "default_true")]
+    pub windows_game_surround: bool,
     #[serde(deserialize_with = "deserialize_channels")]
     pub channels: [ChannelConfig; 4],
     pub pins: Vec<Pin>,
@@ -459,6 +463,7 @@ impl Default for Config {
             windows_park_device: String::new(),
             windows_mic_cable: String::new(),
             windows_virtual_devices: false,
+            windows_game_surround: true,
             channels: {
                 let mut channels: [ChannelConfig; 4] =
                     std::array::from_fn(|_| ChannelConfig::default());

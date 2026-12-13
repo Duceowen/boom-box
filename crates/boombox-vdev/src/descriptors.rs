@@ -4,15 +4,17 @@
 //! Windows names each one after its product string ("Speakers (Boom-Box
 //! Game)", "Line (Boom-Box Mic)") and each sits on its own virtual port.
 //!
-//! USB Audio Class 1, full speed, 48 kHz, 16-bit stereo, which Windows'
-//! in-box USB audio driver handles with no driver of ours:
+//! USB Audio Class 1, full speed, 48 kHz, 16-bit, which Windows' in-box USB
+//! audio driver handles with no driver of ours. Stereo, except Boom-Box
+//! Game, which is 7.1 so games can send surround sound:
 //!
 //! - Interface 0: audio control, one path of two terminals.
 //! - Interface 1: the stream; isochronous endpoint 1 (OUT for a speaker,
 //!   IN for a line input).
 //!
-//! One millisecond of audio is 48 frames × 2 channels × 2 bytes = 192 bytes,
-//! exactly one packet per USB frame.
+//! One millisecond of audio is one packet per USB frame: 48 frames × 2
+//! channels × 2 bytes = 192 bytes in stereo, 768 bytes in 7.1 (full speed
+//! allows up to 1023).
 
 pub const VENDOR_ID: u16 = 0x1209; // pid.codes, for open-source hardware
 /// pid.codes test PIDs 0x0001..=0x000F; a release needs its own PIDs.
@@ -20,9 +22,15 @@ pub const FIRST_PRODUCT_ID: u16 = 0x0001;
 pub const BCD_DEVICE: u16 = 0x0100;
 
 pub const SAMPLE_RATE: u32 = 48_000;
-pub const CHANNELS: usize = 2;
 pub const BYTES_PER_SAMPLE: usize = 2;
-pub const PACKET_BYTES: usize = 48 * CHANNELS * BYTES_PER_SAMPLE;
+/// One millisecond of stereo.
+pub const PACKET_BYTES: usize = 48 * 2 * BYTES_PER_SAMPLE;
+/// 7.1 in the order the samples arrive: front left, front right, centre,
+/// LFE, back left, back right, side left, side right. USB Audio 1.0's
+/// channel bits (L, R, C, LFE, Ls, Rs, then side left and right at bits 9
+/// and 10) are the same bits as Windows' 7.1 surround channel mask.
+pub const SURROUND_7_1: u16 = 0x063F;
+pub const STEREO: u16 = 0x0003;
 pub const NUM_INTERFACES: u8 = 2;
 
 /// Which way audio flows, seen from Windows.
@@ -52,9 +60,20 @@ pub struct CardSpec {
     pub serial: String,
     pub product_id: u16,
     pub flow: Flow,
+    /// Which channels, as a USB Audio 1.0 channel mask (STEREO, SURROUND_7_1).
+    pub channel_mask: u16,
 }
 
 impl CardSpec {
+    pub fn channels(&self) -> usize {
+        self.channel_mask.count_ones() as usize
+    }
+
+    /// One millisecond of this card's audio, in bytes.
+    pub fn packet_bytes(&self) -> usize {
+        48 * self.channels() * BYTES_PER_SAMPLE
+    }
+
     pub fn device(&self) -> Vec<u8> {
         let [vid_lo, vid_hi] = VENDOR_ID.to_le_bytes();
         let [pid_lo, pid_hi] = self.product_id.to_le_bytes();
@@ -80,6 +99,7 @@ impl CardSpec {
         };
         let [it_lo, it_hi] = input_type.to_le_bytes();
         let [ot_lo, ot_hi] = output_type.to_le_bytes();
+        let [mask_lo, mask_hi] = self.channel_mask.to_le_bytes();
         let control_body: Vec<u8> = [
             &[
                 12u8,
@@ -89,9 +109,9 @@ impl CardSpec {
                 it_lo,
                 it_hi,
                 0,
-                CHANNELS as u8,
-                0x03,
-                0x00,
+                self.channels() as u8,
+                mask_lo,
+                mask_hi,
                 0,
                 0,
             ][..],
@@ -115,6 +135,7 @@ impl CardSpec {
             Flow::Line => 0x05,
         };
         body.extend(streaming_interface(
+            self,
             1,
             stream_terminal,
             self.flow.endpoint(),
@@ -146,8 +167,8 @@ impl CardSpec {
     }
 }
 
-fn streaming_interface(number: u8, terminal: u8, endpoint: u8, ep_attributes: u8) -> Vec<u8> {
-    let [size_lo, size_hi] = (PACKET_BYTES as u16).to_le_bytes();
+fn streaming_interface(card: &CardSpec, number: u8, terminal: u8, endpoint: u8, ep_attributes: u8) -> Vec<u8> {
+    let [size_lo, size_hi] = (card.packet_bytes() as u16).to_le_bytes();
     let rate = SAMPLE_RATE.to_le_bytes();
     vec![
         // alternate 0: no bandwidth, used while the device is idle
@@ -178,12 +199,12 @@ fn streaming_interface(number: u8, terminal: u8, endpoint: u8, ep_attributes: u8
         1,
         0x01,
         0x00, //
-        // format type I: 2 channels, 2 bytes, 16 bits, one fixed rate
+        // format type I: channels, 2 bytes, 16 bits, one fixed rate
         11,
         0x24,
         0x02,
         0x01,
-        CHANNELS as u8,
+        card.channels() as u8,
         BYTES_PER_SAMPLE as u8,
         16,
         1,
@@ -226,11 +247,17 @@ pub fn boombox_cards() -> Vec<CardSpec> {
     ];
     list.iter()
         .enumerate()
-        .map(|(i, (name, flow))| CardSpec {
-            product: name.to_string(),
-            serial: format!("BB{:04}", i + 1),
-            product_id: FIRST_PRODUCT_ID + i as u16,
-            flow: *flow,
+        .map(|(i, (name, flow))| {
+            let surround = *name == "Boom-Box Game";
+            CardSpec {
+                product: name.to_string(),
+                // A new serial for the 7.1 Game card, so Windows sets it up
+                // afresh instead of reusing what it knew of the stereo one.
+                serial: format!("BB{:04}{}", i + 1, if surround { "S8" } else { "" }),
+                product_id: FIRST_PRODUCT_ID + i as u16,
+                flow: *flow,
+                channel_mask: if surround { SURROUND_7_1 } else { STEREO },
+            }
         })
         .collect()
 }
@@ -329,10 +356,24 @@ mod tests {
 
     #[test]
     fn a_packet_is_one_millisecond() {
-        assert_eq!(
-            PACKET_BYTES,
-            (SAMPLE_RATE / 1000) as usize * CHANNELS * BYTES_PER_SAMPLE
-        );
+        for card in boombox_cards() {
+            assert_eq!(card.packet_bytes(), (SAMPLE_RATE / 1000) as usize * card.channels() * BYTES_PER_SAMPLE);
+            assert!(card.packet_bytes() <= 1023, "full speed allows 1023 bytes");
+        }
+        assert_eq!(PACKET_BYTES, 192);
+    }
+
+    #[test]
+    fn game_is_7_1_and_the_rest_stereo() {
+        for card in boombox_cards() {
+            let config = card.configuration();
+            let list = entries(&config);
+            let terminal = list.iter().find(|(kind, d)| *kind == 0x24 && d[2] == 0x02).unwrap().1;
+            let format = list.iter().find(|(kind, d)| *kind == 0x24 && d[2] == 0x02 && d.len() == 11).unwrap().1;
+            let expect = if card.product == "Boom-Box Game" { (8, SURROUND_7_1) } else { (2, STEREO) };
+            assert_eq!((terminal[7], u16::from_le_bytes([terminal[8], terminal[9]])), (expect.0, expect.1), "{}", card.product);
+            assert_eq!(format[4], expect.0, "{}", card.product);
+        }
     }
 
     #[test]

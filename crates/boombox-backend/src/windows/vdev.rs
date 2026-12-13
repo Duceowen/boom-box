@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use boombox_dsp::{SurroundToHeadphones, SURROUND_CHANNELS};
 use boombox_vdev::attach;
 use boombox_vdev::descriptors::{self, Flow};
 use boombox_vdev::usbip::{self, Card, Port};
@@ -59,15 +60,53 @@ fn clock_buffer(consumer: rtrb::Consumer<f32>, cushion: usize, max: usize) -> Cl
 }
 
 /// What a program plays into a channel speaker, on its way to the engine.
-struct SpeakerPort(Mutex<Producer<f32>>);
+/// The engine works in stereo: 7.1 (Boom-Box Game) is turned into
+/// headphone surround, or folded down, here.
+struct SpeakerPort(Mutex<SpeakerState>);
+
+struct SpeakerState {
+    ring: Producer<f32>,
+    channels: usize,
+    surround: Option<(SurroundToHeadphones, Arc<AtomicBool>)>,
+    wide: Vec<f32>,
+    stereo: Vec<f32>,
+}
+
+impl SpeakerPort {
+    #[cfg(test)]
+    fn stereo(ring: Producer<f32>) -> Self {
+        Self::new(ring, 2, None)
+    }
+
+    fn new(ring: Producer<f32>, channels: usize, spatial: Option<Arc<AtomicBool>>) -> Self {
+        let surround = spatial
+            .filter(|_| channels == SURROUND_CHANNELS)
+            .map(|flag| (SurroundToHeadphones::new(), flag));
+        Self(Mutex::new(SpeakerState { ring, channels, surround, wide: Vec::new(), stereo: Vec::new() }))
+    }
+}
 
 impl Port for SpeakerPort {
     fn played(&self, bytes: &[u8]) {
-        let Ok(mut ring) = self.0.lock() else { return };
+        let Ok(mut guard) = self.0.lock() else { return };
+        let state = &mut *guard;
+        state.wide.clear();
+        state
+            .wide
+            .extend(bytes.chunks_exact(2).map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0));
+        let samples: &[f32] = match &mut state.surround {
+            Some((surround, spatial)) => {
+                let frames = state.wide.len() / state.channels;
+                state.stereo.resize(frames * 2, 0.0);
+                surround.process(&state.wide, &mut state.stereo, spatial.load(Ordering::Relaxed));
+                &state.stereo
+            }
+            None => &state.wide,
+        };
         // Whole frames only (2 samples), so left and right never swap.
-        let room = ring.slots() / 2 * 2;
-        for pair in bytes.chunks_exact(2).take(room) {
-            let _ = ring.push(f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0);
+        let room = state.ring.slots() / 2 * 2;
+        for &sample in samples.iter().take(room) {
+            let _ = state.ring.push(sample);
         }
     }
 
@@ -122,7 +161,7 @@ pub struct Devices {
 impl Devices {
     /// Start the server and attach the cards in the background. Quick: it
     /// only binds the port and starts threads. Progress goes to `status`.
-    pub fn start(status: Arc<Mutex<String>>) -> Result<Self, String> {
+    pub fn start(status: Arc<Mutex<String>>, spatial: Arc<AtomicBool>) -> Result<Self, String> {
         if attach::usbip_exe().is_none() {
             return Err("usbip-win2 is not installed".into());
         }
@@ -138,7 +177,7 @@ impl Devices {
                 Flow::Speaker => {
                     let (tx, rx) = RingBuffer::new(RING_SAMPLES);
                     channels.push(clock_buffer(rx, SPEAKER_CUSHION, SPEAKER_CUSHION_MAX));
-                    Arc::new(SpeakerPort(Mutex::new(tx)))
+                    Arc::new(SpeakerPort::new(tx, spec.channels(), Some(spatial.clone())))
                 }
                 Flow::Line => {
                     let (tx, rx) = RingBuffer::new(RING_SAMPLES);
@@ -288,7 +327,7 @@ mod tests {
     #[test]
     fn speaker_audio_reaches_the_ring_as_floats() {
         let (tx, mut rx) = RingBuffer::new(8);
-        let port = SpeakerPort(Mutex::new(tx));
+        let port = SpeakerPort::stereo(tx);
         let mut bytes = Vec::new();
         for value in [16384i16, -16384, 0, 32767] {
             bytes.extend_from_slice(&value.to_le_bytes());
@@ -301,9 +340,33 @@ mod tests {
     #[test]
     fn a_full_ring_keeps_whole_frames() {
         let (tx, mut rx) = RingBuffer::new(5);
-        let port = SpeakerPort(Mutex::new(tx));
+        let port = SpeakerPort::stereo(tx);
         port.played(&[1u8; 16]); // 4 frames into room for 2.5
         let got: Vec<f32> = std::iter::from_fn(|| rx.pop().ok()).collect();
         assert_eq!(got.len(), 4);
+    }
+}
+
+#[cfg(test)]
+mod surround_tests {
+    use super::*;
+
+    #[test]
+    fn game_7_1_arrives_as_stereo() {
+        let (tx, mut rx) = RingBuffer::new(4_096);
+        let flag = Arc::new(AtomicBool::new(false));
+        let port = SpeakerPort::new(tx, 8, Some(flag));
+        // 10 frames of 7.1 with only side left playing, folded down.
+        let mut bytes = Vec::new();
+        for _ in 0..10 {
+            for channel in 0..8 {
+                let value: i16 = if channel == 6 { 16384 } else { 0 };
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        port.played(&bytes);
+        let got: Vec<f32> = std::iter::from_fn(|| rx.pop().ok()).collect();
+        assert_eq!(got.len(), 20, "10 stereo frames");
+        assert!((got[0] - 0.5 * 0.707).abs() < 1e-3 && got[1] == 0.0, "side left folds to the left: {:?}", &got[..2]);
     }
 }

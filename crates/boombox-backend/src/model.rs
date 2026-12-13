@@ -132,6 +132,8 @@ pub struct HostOptions {
     pub channel_outputs: [String; 4],
     /// Run Boom-Box's own devices (needs usbip-win2).
     pub virtual_devices: bool,
+    /// 3D headphone surround for 7.1 played into Boom-Box Game.
+    pub game_surround: bool,
 }
 
 impl Default for HostOptions {
@@ -159,6 +161,7 @@ impl Default for HostOptions {
             saved_capture: String::new(),
             channel_outputs: std::array::from_fn(|_| String::new()),
             virtual_devices: false,
+            game_surround: true,
         }
     }
 }

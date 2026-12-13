@@ -160,6 +160,8 @@
   "eq.gain": "Vahvistus",
   "eq.width": "Leveys",
   "eq.kind": "Muoto",
+  "vdev.surround": "3D-tilaääni Boom-Box Gamessa",
+  "vdev.surround.hint": "Pelit, jotka lähettävät 5.1- tai 7.1-ääntä Boom-Box Gameen, sijoitetaan kuulokkeissa pääsi ympärille. Pois: lisäkanavat miksataan tavalliseksi stereoksi.",
   "vdev.title": "Boom-Boxin laitteet",
   "vdev.hint": "Boom-Boxin omat äänilaitteet, joten muita virtuaalikaapeleita ei tarvita. Ohjelmat voivat soittaa laitteisiin Boom-Box Game, Chat, Media tai Aux (se kanava) tai Boom-Box Silent ja nauhoittaa laitteista Boom-Box Mic (puhdistettu mikrofonisi) tai Boom-Box Stream (striimimiksaus). Vaatii usbip-win2:n.",
   "vdev.on": "Ota Boom-Boxin laitteet käyttöön",

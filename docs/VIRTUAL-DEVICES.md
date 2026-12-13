@@ -154,6 +154,17 @@ Still open:
   missing.
 - usbip-win2 has to be installed; the installer would need to offer it.
   A release needs product IDs of its own instead of pid.codes test IDs.
+### Surround on Boom-Box Game (2026-12-13)
+
+Boom-Box Game is a 7.1 sound card (channel mask 0x063F: FL FR C LFE BL BR SL SR; 768-byte packets, under the full-speed limit of 1023). It has a new serial (BB0001S8) so Windows sets it up afresh. Windows may name it "Speakers (2- Boom-Box Game)" while the old stereo instance is remembered. The other six devices stay stereo.
+
+Games that output 5.1 or 7.1 send every channel. Boom-Box turns them into headphone stereo as they arrive (`boombox-dsp/src/surround.rs`), before the engine, which stays stereo:
+
+- **3D surround on** (Settings, Boom-Box devices, default on): each channel is placed around the head with a parametric head model (Brown and Duda, 1998). It uses the time difference between the ears plus a head-shadow filter per ear, and dulls sounds from behind (a high shelf, up to -7 dB above 3 kHz) so front and back differ. LFE goes to both ears unfiltered. There's no HRTF data set and nothing to license.
+- **Off**: a plain fold-down (L = FL + 0.707 C + 0.5 LFE + 0.707 (BL + SL), and the same on the right).
+
+Checked live with -40 dBFS tones, one channel at a time, recorded from Boom-Box Stream. Windows runs the device at 8 channels with mask 0x63f. The centre was equal in both ears. Side left was 5 dB louder on the left and 0.77 ms earlier. Front left was earlier on the left by 0.23 ms. Back right was louder on the right. Use `vdev-check --play Game --record Stream --channels 8 --channel N --peak-db -40` to repeat this.
+
 ## Proposed shape (own kernel driver)
 
 Keep the driver as small as possible. It only moves audio between Windows

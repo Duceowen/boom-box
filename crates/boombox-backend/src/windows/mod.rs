@@ -107,6 +107,7 @@ struct Shared {
     /// Run Boom-Box's own devices, and how they are doing.
     virtual_devices: AtomicBool,
     virtual_status: Arc<Mutex<String>>,
+    game_surround: Arc<AtomicBool>,
 }
 
 pub struct Session {
@@ -193,6 +194,7 @@ impl Session {
             warning: Mutex::new(None),
             virtual_devices: AtomicBool::new(config.windows_virtual_devices),
             virtual_status: Arc::new(Mutex::new(String::new())),
+            game_surround: Arc::new(AtomicBool::new(config.windows_game_surround)),
         });
         let running = Arc::new(AtomicBool::new(true));
         let (scan_tx, scan_rx) = mpsc::channel();
@@ -399,6 +401,9 @@ impl Session {
         self.shared
             .virtual_devices
             .store(options.virtual_devices, Ordering::Relaxed);
+        self.shared
+            .game_surround
+            .store(options.game_surround, Ordering::Relaxed);
         store_if(&self.shared.mic_cable, &options.mic_cable);
         store_if(&self.shared.park_device, &options.park_device);
         store_if(&self.shared.playback_id, &options.playback_id);
@@ -885,7 +890,7 @@ fn engine(
         // threads; attaching and detaching happen in the background.
         let want_devices = shared.virtual_devices.load(Ordering::Relaxed);
         if want_devices && devices.is_none() && Instant::now() >= next_devices_attempt {
-            match vdev::Devices::start(shared.virtual_status.clone()) {
+            match vdev::Devices::start(shared.virtual_status.clone(), shared.game_surround.clone()) {
                 Ok(started) => devices = Some(started),
                 Err(err) => {
                     log::warn!("Boom-Box devices: {err}");

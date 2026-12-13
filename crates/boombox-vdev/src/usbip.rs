@@ -105,6 +105,8 @@ pub struct Card {
     pub short_packets: AtomicU64,
     /// Loudest sample played into a speaker since last read (0..32767).
     pub peak: AtomicU32,
+    /// The same per channel slot, for checking where Windows puts each channel.
+    pub slot_peaks: [AtomicU32; 8],
     alternates: Mutex<[u8; desc::NUM_INTERFACES as usize]>,
 }
 
@@ -116,16 +118,25 @@ impl Card {
             packets: AtomicU64::new(0),
             short_packets: AtomicU64::new(0),
             peak: AtomicU32::new(0),
+            slot_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
             alternates: Mutex::new([0; desc::NUM_INTERFACES as usize]),
         })
     }
 
     fn play(&self, bytes: &[u8]) {
+        let channels = self.spec.channels().max(1);
         let mut peak = 0u32;
-        for pair in bytes.chunks_exact(2) {
-            peak = peak.max(i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs() as u32);
+        let mut slots = [0u32; 8];
+        for (index, pair) in bytes.chunks_exact(2).enumerate() {
+            let level = i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs() as u32;
+            peak = peak.max(level);
+            let slot = (index % channels).min(7);
+            slots[slot] = slots[slot].max(level);
         }
         self.peak.fetch_max(peak, Ordering::Relaxed);
+        for (store, level) in self.slot_peaks.iter().zip(slots) {
+            store.fetch_max(level, Ordering::Relaxed);
+        }
         self.port.played(bytes);
     }
 

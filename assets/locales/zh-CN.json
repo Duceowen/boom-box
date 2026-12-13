@@ -160,6 +160,8 @@
   "eq.gain": "增益",
   "eq.width": "带宽",
   "eq.kind": "类型",
+  "vdev.surround": "Boom-Box Game 3D 环绕声",
+  "vdev.surround.hint": "向 Boom-Box Game 输出 5.1 或 7.1 的游戏会在耳机中围绕你的头部定位。关闭：多出的声道会混合为普通立体声。",
   "vdev.title": "Boom-Box 设备",
   "vdev.hint": "Boom-Box 自带的音频设备，无需其他虚拟声卡。程序可以输出到 Boom-Box Game、Chat、Media 或 Aux（对应声道）或 Boom-Box Silent，并从 Boom-Box Mic（降噪后的麦克风）或 Boom-Box Stream（直播混音）录音。需要 usbip-win2。",
   "vdev.on": "开启 Boom-Box 设备",

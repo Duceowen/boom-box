@@ -156,6 +156,7 @@ impl BoomBoxApp {
                 saved_capture: self.config.saved_capture.clone(),
                 channel_outputs: std::array::from_fn(|index| self.config.channels[index].output_device.clone()),
                 virtual_devices: self.config.windows_virtual_devices,
+                game_surround: self.config.windows_game_surround,
             });
         }
         self.dirty = Some(Instant::now());
@@ -974,6 +975,11 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
             ui.add_space(4.0);
             let mut on = self.config.windows_virtual_devices;
             if ui.checkbox(&mut on, self.t("vdev.on")).changed() { self.config.windows_virtual_devices = on; self.push(); }
+            ui.add_enabled_ui(self.config.windows_virtual_devices, |ui| {
+                let mut surround = self.config.windows_game_surround;
+                if ui.checkbox(&mut surround, self.t("vdev.surround")).changed() { self.config.windows_game_surround = surround; self.push(); }
+                ui.label(RichText::new(self.t("vdev.surround.hint")).size(11.5).color(colors.text_muted));
+            });
             if !self.snap.virtual_status.is_empty() {
                 ui.label(RichText::new(&self.snap.virtual_status).size(12.0).color(colors.text));
             }

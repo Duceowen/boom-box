@@ -160,6 +160,8 @@
   "eq.gain": "Gain",
   "eq.width": "Largeur",
   "eq.kind": "Forme",
+  "vdev.surround": "Surround 3D sur Boom-Box Game",
+  "vdev.surround.hint": "Les jeux qui envoient du 5.1 ou du 7.1 à Boom-Box Game sont placés autour de ta tête dans le casque. Désactivé : les canaux en plus sont mixés en stéréo normale.",
   "vdev.title": "Périphériques Boom-Box",
   "vdev.hint": "Les propres périphériques audio de Boom-Box, pour ne plus avoir besoin d'autres câbles virtuels. Les programmes peuvent jouer sur Boom-Box Game, Chat, Media ou Aux (ce canal), ou Boom-Box Silent, et enregistrer depuis Boom-Box Mic (ton micro nettoyé) ou Boom-Box Stream (le mix du stream). Nécessite usbip-win2.",
   "vdev.on": "Activer les périphériques Boom-Box",

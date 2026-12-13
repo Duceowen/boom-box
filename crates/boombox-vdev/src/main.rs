@@ -8,8 +8,8 @@
 //! - recording devices (line inputs) "Boom-Box Mic", "Boom-Box Stream"
 //!
 //! Until the engine is connected, `--cable <speaker>=<line>` joins a playback
-//! device to a recording device like a virtual cable (default: Game=Mic and
-//! Chat=Stream). Everything else played is dropped; unjoined inputs are
+//! device to a recording device like a virtual cable (default: Chat=Mic and
+//! Media=Stream; Game is 7.1 and cannot be cabled to a stereo input).`n//! Everything else played is dropped; unjoined inputs are
 //! silent.
 //!
 //! This is a test tool. Boom-Box itself runs the same server when its
@@ -46,7 +46,7 @@ fn main() {
         .unwrap_or(3240);
     let mut cables = arg_values("--cable");
     if cables.is_empty() {
-        cables = vec!["Game=Mic".into(), "Chat=Stream".into()];
+        cables = vec!["Chat=Mic".into(), "Media=Stream".into()];
     }
 
     let specs = descriptors::boombox_cards();
@@ -118,6 +118,18 @@ fn main() {
                                 " peak {:.1} dBFS",
                                 20.0 * (peak.max(1) as f32 / 32768.0).log10()
                             );
+                            if card.spec.channels() > 2 {
+                                let slots: Vec<String> = card
+                                    .slot_peaks
+                                    .iter()
+                                    .take(card.spec.channels())
+                                    .map(|slot| {
+                                        let level = slot.swap(0, Ordering::Relaxed).max(1) as f32;
+                                        format!("{:.0}", 20.0 * (level / 32768.0).log10())
+                                    })
+                                    .collect();
+                                part += &format!(" slots [{}]", slots.join(" "));
+                            }
                         } else if short > 0 {
                             part += &format!(" short {short}");
                         }

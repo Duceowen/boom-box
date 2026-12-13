@@ -17,6 +17,7 @@ mod eq;
 mod headphone;
 mod speaker;
 mod spectrum;
+mod surround;
 mod voice;
 
 pub use biquad::{Biquad, FilterKind};
@@ -28,6 +29,7 @@ pub use headphone::{
 };
 pub use speaker::{EnrollmentInfo, TargetVoiceGate};
 pub use spectrum::{Spectrum, SPECTRUM_BANDS, SPECTRUM_LABELS};
+pub use surround::{SurroundToHeadphones, SURROUND_CHANNELS};
 pub use voice::{MicType, VoiceCleaner, VoiceMode, VoiceParams};
 
 /// Samples per second for the whole mixer. PulseAudio resamples if a device
