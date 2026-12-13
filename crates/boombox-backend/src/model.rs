@@ -49,6 +49,7 @@ pub struct Snapshot {
     pub saved_multimedia: String,
     pub saved_comms_playback: String,
     pub saved_comms_capture: String,
+    pub saved_capture: String,
 }
 
 impl Default for Snapshot {
@@ -87,6 +88,7 @@ impl Default for Snapshot {
             saved_multimedia: String::new(),
             saved_comms_playback: String::new(),
             saved_comms_capture: String::new(),
+            saved_capture: String::new(),
         }
     }
 }
@@ -120,6 +122,7 @@ pub struct HostOptions {
     pub saved_multimedia: String,
     pub saved_comms_playback: String,
     pub saved_comms_capture: String,
+    pub saved_capture: String,
     /// Per-channel playback device. Empty means the headphones.
     pub channel_outputs: [String; 4],
 }
@@ -145,6 +148,7 @@ impl Default for HostOptions {
             saved_multimedia: String::new(),
             saved_comms_playback: String::new(),
             saved_comms_capture: String::new(),
+            saved_capture: String::new(),
             channel_outputs: std::array::from_fn(|_| String::new()),
         }
     }

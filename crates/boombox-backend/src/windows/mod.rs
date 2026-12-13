@@ -33,7 +33,7 @@ use wasapi::{
 
 use crate::model::{load_f32, store_f32};
 use crate::winplan::{
-    capture_plan, capture_roots, looks_like_user_cable, process_tree_members, push_pending,
+    cable_capture_for, capture_plan, capture_roots, looks_like_user_cable, process_tree_members, push_pending, same_adapter,
     CaptureCandidate, ClockBuffer, APP_CUSHION_FRAMES, APP_CUSHION_MAX_FRAMES, APP_CUSHION_MIN_FRAMES,
 };
 use crate::{AudioDevice, Snapshot};
@@ -61,6 +61,7 @@ struct Shared {
     saved_multimedia: Mutex<String>,
     saved_comms_playback: Mutex<String>,
     saved_comms_capture: Mutex<String>,
+    saved_capture: Mutex<String>,
     channel_outputs: Mutex<[String; 4]>,
     park_device: Mutex<String>,
     mic_cable: Mutex<String>,
@@ -136,6 +137,7 @@ impl Session {
             saved_multimedia: Mutex::new(config.saved_multimedia.clone()),
             saved_comms_playback: Mutex::new(config.saved_comms_playback.clone()),
             saved_comms_capture: Mutex::new(config.saved_comms_capture.clone()),
+            saved_capture: Mutex::new(config.saved_capture.clone()),
             channel_outputs: Mutex::new(std::array::from_fn(|index| {
                 config.channels[index].output_device.clone()
             })),
@@ -278,6 +280,7 @@ impl Session {
             saved_multimedia: lock_string(&self.shared.saved_multimedia),
             saved_comms_playback: lock_string(&self.shared.saved_comms_playback),
             saved_comms_capture: lock_string(&self.shared.saved_comms_capture),
+            saved_capture: lock_string(&self.shared.saved_capture),
         }
     }
 
@@ -392,6 +395,7 @@ impl Session {
             &self.shared.saved_comms_capture,
             &options.saved_comms_capture,
         );
+        store_nonempty(&self.shared.saved_capture, &options.saved_capture);
         if let Ok(mut slot) = self.shared.channel_outputs.lock() {
             *slot = options.channel_outputs.clone();
         }
@@ -3169,6 +3173,7 @@ fn sync_windows_default(shared: &Shared, applied: &mut bool) {
                 &shared.saved_multimedia,
                 &shared.saved_comms_playback,
                 &shared.saved_comms_capture,
+                &shared.saved_capture,
             ] {
                 if let Ok(mut g) = slot.lock() {
                     g.clear();
@@ -3189,7 +3194,11 @@ fn sync_windows_default(shared: &Shared, applied: &mut bool) {
     } else {
         comms_playback
     };
-    let mic = lock_string(&shared.comms_capture_id);
+    // When the cleaned microphone goes into a cable, the cable's recording
+    // side is the microphone other programs should get, for "Default" as well
+    // as for calls. Otherwise only calls are pointed at the input device.
+    let cable_mic = cable_capture_id(shared);
+    let mic = cable_mic.clone().unwrap_or_else(|| lock_string(&shared.comms_capture_id));
     for (role, want_id) in [(0i32, playback.as_str()), (1i32, playback.as_str())] {
         if !want_id.is_empty() && current_default(false, role_from_i32(role)).as_deref() != Some(want_id) {
             let _ = policy::set_default_endpoint(want_id, role);
@@ -3206,7 +3215,52 @@ fn sync_windows_default(shared: &Shared, applied: &mut bool) {
     {
         let _ = policy::set_default_endpoint(&mic, 2);
     }
+    if let Some(cable) = cable_mic.as_deref() {
+        for role in [0i32, 1] {
+            if current_default(true, role_from_i32(role)).as_deref() != Some(cable) {
+                log::info!("default microphone (role {role}) -> the virtual microphone cable {cable}");
+                let _ = policy::set_default_endpoint(cable, role);
+            }
+        }
+    }
     *applied = true;
+}
+
+/// The recording side of the virtual microphone cable ("CABLE Output" for
+/// "CABLE Input"), if one is set and present.
+fn cable_capture_id(shared: &Shared) -> Option<String> {
+    let cable = lock_string(&shared.mic_cable);
+    if cable.is_empty() {
+        return None;
+    }
+    let cable_name = endpoint_name(&cable)?;
+    let captures: Vec<(String, String)> = list_endpoints(Direction::Capture)
+        .into_iter()
+        .map(|device| (device.name, device.description))
+        .collect();
+    cable_capture_for(&cable_name, &captures).map(str::to_string)
+}
+
+fn endpoint_name(id: &str) -> Option<String> {
+    DeviceEnumerator::new().ok()?.get_device(id).ok()?.get_friendlyname().ok()
+}
+
+/// A recording endpoint that is no real microphone: the virtual microphone
+/// cable itself, or a recording side of the silent "Move apps to" device
+/// (Voicemeeter's installer makes "Voicemeeter Out B2" the default mic).
+/// Never remembered or restored as the user's microphone.
+fn not_a_real_mic(id: &str, shared: &Shared) -> bool {
+    if id.is_empty() {
+        return false;
+    }
+    if cable_capture_id(shared).as_deref() == Some(id) {
+        return true;
+    }
+    let park = lock_string(&shared.park_device);
+    match (endpoint_name(id), endpoint_name(&park)) {
+        (Some(mic), Some(park)) => same_adapter(&mic, &park),
+        _ => false,
+    }
 }
 fn role_from_i32(role: i32) -> wasapi::Role {
     match role {
@@ -3250,12 +3304,15 @@ fn remember_defaults(shared: &Shared) {
         wasapi::Role::Communications,
         &[sink.as_str()],
     );
-    fill(
-        &shared.saved_comms_capture,
-        true,
-        wasapi::Role::Communications,
-        &[],
-    );
+    for (slot, role) in [
+        (&shared.saved_comms_capture, wasapi::Role::Communications),
+        (&shared.saved_capture, wasapi::Role::Console),
+    ] {
+        let current = current_default(true, role).unwrap_or_default();
+        if !not_a_real_mic(&current, shared) {
+            fill(slot, true, role, &[]);
+        }
+    }
 }
 
 fn restore_windows_defaults(shared: &Shared) {
@@ -3285,8 +3342,20 @@ fn restore_windows_defaults(shared: &Shared) {
     if let Some(id) = restore_id(&comms, &playback, &sink, false) {
         let _ = policy::set_default_endpoint(&id, 2);
     }
+    // A remembered "microphone" that is really the cable or a silent output
+    // is not put back; the input device is used instead.
+    let real = |id: String| if not_a_real_mic(&id, shared) { String::new() } else { id };
+    let mic = real(mic);
     if let Some(id) = restore_id(&mic, &input, &sink, true) {
         let _ = policy::set_default_endpoint(&id, 2);
+    }
+    let saved_capture = real(lock_string(&shared.saved_capture));
+    let current_capture = current_default(true, wasapi::Role::Console).unwrap_or_default();
+    if !saved_capture.is_empty() || not_a_real_mic(&current_capture, shared) {
+        if let Some(id) = restore_id(&saved_capture, &input, &sink, true) {
+            let _ = policy::set_default_endpoint(&id, 0);
+            let _ = policy::set_default_endpoint(&id, 1);
+        }
     }
     log::info!("restored the previous Windows default devices");
 }

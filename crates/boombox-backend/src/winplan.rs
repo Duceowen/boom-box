@@ -569,10 +569,66 @@ pub fn looks_like_user_cable(name: &str) -> bool {
     .any(|hint| lower.contains(hint))
 }
 
+/// The device an endpoint belongs to: the text in its name's last
+/// parentheses. "CABLE Input (VB-Audio Virtual Cable)" → "VB-Audio Virtual Cable".
+pub fn endpoint_adapter(name: &str) -> Option<&str> {
+    let open = name.rfind('(')?;
+    let close = name[open..].find(')')? + open;
+    let inner = name[open + 1..close].trim();
+    (!inner.is_empty()).then_some(inner)
+}
+
+/// Whether two endpoint names belong to the same device.
+pub fn same_adapter(a: &str, b: &str) -> bool {
+    matches!((endpoint_adapter(a), endpoint_adapter(b)), (Some(x), Some(y)) if x.eq_ignore_ascii_case(y))
+}
+
+/// The recording side of a virtual cable, given its playback side's name and
+/// the recording endpoints as `(id, name)`. Other programs select this one as
+/// "the microphone": what Boom-Box plays into "CABLE Input" comes out of
+/// "CABLE Output". With several recording endpoints on the same device, the
+/// one named like the playback side with Input → Output wins; otherwise none.
+pub fn cable_capture_for<'a>(render_name: &str, captures: &'a [(String, String)]) -> Option<&'a str> {
+    let same: Vec<&(String, String)> = captures
+        .iter()
+        .filter(|(_, name)| same_adapter(name, render_name))
+        .collect();
+    if same.len() == 1 {
+        return Some(same[0].0.as_str());
+    }
+    let wanted = render_name.replacen(" Input", " Output", 1).to_ascii_lowercase();
+    same.iter()
+        .find(|(_, name)| name.to_ascii_lowercase() == wanted)
+        .map(|(id, _)| id.as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use boombox_config::RouteTarget;
+
+    fn endpoints(names: &[&str]) -> Vec<(String, String)> {
+        names.iter().enumerate().map(|(i, name)| (format!("id{i}"), name.to_string())).collect()
+    }
+
+    #[test]
+    fn a_cable_s_recording_side_is_found_by_its_device() {
+        let captures = endpoints(&[
+            "Headset Microphone (A50 Mic)",
+            "Voicemeeter Out B2 (VB-Audio Voicemeeter VAIO)",
+            "Voicemeeter Out A1 (VB-Audio Voicemeeter VAIO)",
+            "CABLE Output (VB-Audio Virtual Cable)",
+            "CABLE-A Output (VB-Audio Cable A)",
+        ]);
+        assert_eq!(cable_capture_for("CABLE Input (VB-Audio Virtual Cable)", &captures), Some("id3"));
+        assert_eq!(cable_capture_for("CABLE-A Input (VB-Audio Cable A)", &captures), Some("id4"));
+        // Several recording endpoints on one device and none named to match.
+        assert_eq!(cable_capture_for("Voicemeeter Input (VB-Audio Voicemeeter VAIO)", &captures), None);
+        assert_eq!(cable_capture_for("Headphones (A50 Game)", &captures), None);
+        assert!(same_adapter("Voicemeeter Input (VB-Audio Voicemeeter VAIO)", "Voicemeeter Out B2 (VB-Audio Voicemeeter VAIO)"));
+        assert!(!same_adapter("Headphones (A50 Game)", "Headset Microphone (A50 Mic)"));
+        assert_eq!(endpoint_adapter("No parentheses"), None);
+    }
     use rtrb::RingBuffer;
 
     fn pin(key: &str, target: RouteTarget) -> Pin {

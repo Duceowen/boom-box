@@ -152,6 +152,7 @@ impl BoomBoxApp {
                 saved_multimedia: self.config.saved_multimedia.clone(),
                 saved_comms_playback: self.config.saved_comms_playback.clone(),
                 saved_comms_capture: self.config.saved_comms_capture.clone(),
+                saved_capture: self.config.saved_capture.clone(),
                 channel_outputs: std::array::from_fn(|index| self.config.channels[index].output_device.clone()),
             });
         }
@@ -1527,12 +1528,12 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
 
     fn follow_windows_defaults(&mut self) {
         if !self.config.windows_make_default {
-            let had_saved = !self.config.saved_console.is_empty() || !self.config.saved_multimedia.is_empty() || !self.config.saved_comms_playback.is_empty() || !self.config.saved_comms_capture.is_empty();
-            if had_saved && self.snap.saved_console.is_empty() && self.snap.saved_multimedia.is_empty() { self.config.saved_console.clear(); self.config.saved_multimedia.clear(); self.config.saved_comms_playback.clear(); self.config.saved_comms_capture.clear(); self.dirty = Some(Instant::now()); }
+            let had_saved = !self.config.saved_console.is_empty() || !self.config.saved_multimedia.is_empty() || !self.config.saved_comms_playback.is_empty() || !self.config.saved_comms_capture.is_empty() || !self.config.saved_capture.is_empty();
+            if had_saved && self.snap.saved_console.is_empty() && self.snap.saved_multimedia.is_empty() { self.config.saved_console.clear(); self.config.saved_multimedia.clear(); self.config.saved_comms_playback.clear(); self.config.saved_comms_capture.clear(); self.config.saved_capture.clear(); self.dirty = Some(Instant::now()); }
             return;
         }
-        let changed = self.snap.saved_console != self.config.saved_console || self.snap.saved_multimedia != self.config.saved_multimedia || self.snap.saved_comms_playback != self.config.saved_comms_playback || self.snap.saved_comms_capture != self.config.saved_comms_capture;
-        if changed && (!self.snap.saved_console.is_empty() || !self.snap.saved_multimedia.is_empty()) { self.config.saved_console = self.snap.saved_console.clone(); self.config.saved_multimedia = self.snap.saved_multimedia.clone(); self.config.saved_comms_playback = self.snap.saved_comms_playback.clone(); self.config.saved_comms_capture = self.snap.saved_comms_capture.clone(); self.dirty = Some(Instant::now()); }
+        let changed = self.snap.saved_console != self.config.saved_console || self.snap.saved_multimedia != self.config.saved_multimedia || self.snap.saved_comms_playback != self.config.saved_comms_playback || self.snap.saved_comms_capture != self.config.saved_comms_capture || self.snap.saved_capture != self.config.saved_capture;
+        if changed && (!self.snap.saved_console.is_empty() || !self.snap.saved_multimedia.is_empty()) { self.config.saved_console = self.snap.saved_console.clone(); self.config.saved_multimedia = self.snap.saved_multimedia.clone(); self.config.saved_comms_playback = self.snap.saved_comms_playback.clone(); self.config.saved_comms_capture = self.snap.saved_comms_capture.clone(); self.config.saved_capture = self.snap.saved_capture.clone(); self.dirty = Some(Instant::now()); }
     }
 
     fn prefer_game_headphones(&mut self) {

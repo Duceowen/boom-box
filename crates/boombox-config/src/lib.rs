@@ -329,6 +329,10 @@ pub struct Config {
     pub saved_comms_playback: String,
     #[serde(default)]
     pub saved_comms_capture: String,
+    /// The default microphone (not the communications one) before Boom-Box
+    /// pointed it at the virtual microphone cable.
+    #[serde(default)]
+    pub saved_capture: String,
     /// Set once the person picks headphones themselves, so we stop correcting
     /// a voice-side default.
     #[serde(default)]
@@ -401,6 +405,7 @@ impl Default for Config {
             saved_multimedia: String::new(),
             saved_comms_playback: String::new(),
             saved_comms_capture: String::new(),
+            saved_capture: String::new(),
             output_chosen: false,
             setup_done: false,
             sink_chosen: false,

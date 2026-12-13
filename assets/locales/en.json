@@ -228,7 +228,7 @@
   "windows.silence.hint": "Keeps each program's own sound off your headset so you hear only Boom-Box's mix. Set a \"Move apps to\" device such as Voicemeeter Input: without one, programs are muted instead, and on current Windows 11 that also silences them in Boom-Box.",
   "windows.default": "Set as Windows default",
   "windows.default.on": "Windows default is on — click to restore",
-  "windows.default.hint": "Only when you click this. New programs use the silent sink, and calls use the Chat output. Boom-Box does not change those devices on its own. Closing Boom-Box puts them back.",
+  "windows.default.hint": "Only when you click this. New programs use the silent sink, and calls use the Chat output. With a virtual microphone set, the cable's other end (CABLE Output) becomes the Windows default microphone, so \"Default\" in Discord and other programs gets your cleaned voice. Boom-Box does not change those devices on its own. Closing Boom-Box puts them back.",
   "capture.hint": "How much of this program Boom-Box captured, before the fader. The meter on the channel is after the fader. If capture stays at 0% while you can still hear the program, you are hearing it directly and the fader cannot change it.",
   "meter.after": "After fader",
   "mic.range": "Range",
