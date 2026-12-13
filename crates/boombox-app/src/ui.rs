@@ -2307,19 +2307,16 @@ fn init_tray(ctx: egui::Context) -> Option<TrayState> {
     let tray = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Boom-Box").with_icon(icon).build().ok()?;
     let ctx_click = ctx.clone();
     TrayIconEvent::set_event_handler(Some(move |event| {
-        if matches!(event, TrayIconEvent::Click { .. } | TrayIconEvent::DoubleClick { .. }) {
-            ctx_click.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx_click.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx_click.send_viewport_cmd(egui::ViewportCommand::Focus);
-            ctx_click.request_repaint();
+        if matches!(
+            event,
+            TrayIconEvent::Click { button: tray_icon::MouseButton::Left, .. } | TrayIconEvent::DoubleClick { .. }
+        ) {
+            show_main_window(&ctx_click);
         }
     }));
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         if event.id == show_id {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            ctx.request_repaint();
+            show_main_window(&ctx);
         } else if event.id == quit_id {
             TRAY_QUIT.store(true, Ordering::Relaxed);
             // A hidden window does not run its update loop, so the flag alone is
@@ -2334,6 +2331,45 @@ fn init_tray(ctx: egui::Context) -> Option<TrayState> {
         }
     }));
     Some(TrayState { _tray: tray })
+}
+
+/// Bring the main window back from the tray. Closing hides the window, and a
+/// hidden window does not run its update loop, so egui never reads a
+/// "show" command sent to it: the tray's Show did nothing. Windows is asked
+/// directly to show our own window (found by title and this process), and the
+/// egui commands follow so its idea of the window matches.
+#[cfg(windows)]
+fn show_main_window(ctx: &egui::Context) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowExW(parent: isize, after: isize, class: *const u16, title: *const u16) -> isize;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+    }
+    let title: Vec<u16> = "Boom-Box\0".encode_utf16().collect();
+    let me = std::process::id();
+    // SAFETY: plain Win32 calls with a valid null-terminated title.
+    unsafe {
+        let mut hwnd = 0;
+        loop {
+            hwnd = FindWindowExW(0, hwnd, std::ptr::null(), title.as_ptr());
+            if hwnd == 0 {
+                break;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == me {
+                ShowWindow(hwnd, 9); // SW_RESTORE: shows a hidden window too
+                SetForegroundWindow(hwnd);
+                break;
+            }
+        }
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    ctx.request_repaint();
 }
 #[cfg(not(windows))]
 fn init_tray(_ctx: egui::Context) -> Option<TrayState> { None }
