@@ -64,6 +64,18 @@ Portable: run boom-box.exe directly.
 No Pinokio installation is required. The installer is per-user and does not
 need administrator rights. Settings and logs stay in the user profile.
 
+What you need
+- Windows 11, 64-bit (Windows 10 2004 or later should work, untested).
+- Everything Boom-Box loads is in this folder: the voiceprint model,
+  ONNX Runtime and the runtime DLLs. Nothing else to install for it.
+- Per-app channels: a silent device for "Move apps to" on the Settings
+  page, for example Voicemeeter Input from the free Voicemeeter (restart
+  Windows after installing it). Keep "Hide each app's own playback" on.
+- Cleaned microphone in Discord, Teams, OBS...: the free VB-CABLE. Set
+  "Virtual microphone" to CABLE Input in Boom-Box and pick CABLE Output
+  as the microphone in the other program.
+- My voice: a one-time enrollment of a few seconds of speech.
+
 Uninstall: use the Uninstall Boom-Box shortcut or run uninstall-boombox.ps1.
 '@
 Set-Content -LiteralPath (Join-Path $stage 'README-INSTALL.txt') -Value $readme -Encoding UTF8

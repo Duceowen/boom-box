@@ -225,7 +225,7 @@
   "egg.switzerland": "A square of chocolate.",
   "egg.hint": "The mark in the corner likes company.",
   "windows.silence": "Hide each app's own playback",
-  "windows.silence.hint": "Turns the original down so you hear Boom-Box's mix. If the capture number drops to 0%, turn this off — the mute was eating the audio the faders control.",
+  "windows.silence.hint": "Keeps each program's own sound off your headset so you hear only Boom-Box's mix. Set a \"Move apps to\" device such as Voicemeeter Input: without one, programs are muted instead, and on current Windows 11 that also silences them in Boom-Box.",
   "windows.default": "Set as Windows default",
   "windows.default.on": "Windows default is on — click to restore",
   "windows.default.hint": "Only when you click this. New programs use the silent sink, and calls use the Chat output. Boom-Box does not change those devices on its own. Closing Boom-Box puts them back.",

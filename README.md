@@ -61,10 +61,15 @@ Languages live in `assets/locales/*.json`. English is the source. The other file
 
 ### Windows
 
-1. Download the latest `boom-box-*.zip` from the [Releases](https://github.com/Duceowen/boom-box/releases) page.
-2. Extract the zip to a folder (for example `C:\Boom-Box`).
-3. Double-click `boom-box.exe`. The icon is embedded in the exe, so Windows shows it automatically.
-4. Optional: right-click the exe and choose **Send to → Desktop (create shortcut)** to get a shortcut on the desktop.
+1. Download `Boom-Box-Setup-*.zip` from the [Releases](https://github.com/Duceowen/boom-box/releases) page and extract it.
+2. Run **Install Boom-Box.cmd**. It installs for your user only (no administrator rights) and adds Start menu shortcuts. To run it without installing, use `boom-box-*-windows-x86_64.zip` and start `boom-box.exe` from the extracted folder.
+
+What else you need:
+
+- Windows 11, 64-bit. Windows 10 2004 or later should work, but has not been tested.
+- For per-app channels: a silent virtual device for **Move apps to** (Settings), such as Voicemeeter Input from the free Voicemeeter. Without one, Windows plays each program twice, or Boom-Box has to mute it, which on current Windows 11 also silences it in Boom-Box.
+- For the cleaned microphone in Discord, Teams and the like: the free VB-CABLE. Set **Virtual microphone** to CABLE Input in Boom-Box and pick CABLE Output in the other program.
+- The voiceprint model, ONNX Runtime and the C++ runtime DLLs are in the zip. Nothing else needs installing.
 
 Settings are stored in `%APPDATA%\Boom-Box\config.json` and logs in `%LOCALAPPDATA%\Boom-Box\logs\boombox.log`.
 
@@ -117,7 +122,7 @@ Continuous integration runs that suite on Linux and Windows.
 Not a store. A normal release archive is enough.
 
 - Linux: `packaging/linux/tarball.sh` builds a release binary and packs it with the desktop file and this readme. Flatpak or AppImage can come later; the tarball is the first artifact.
-- Windows: a portable zip of `boombox.exe` plus `packaging/windows/TESTING.md`, the license, and the third-party notice. The C runtime is linked into the exe, so a stock Windows 11 PC does not need Rust or extra DLLs. `packaging/windows/assemble.py` builds the zip from a release `boombox.exe`. `.github/workflows/release.yml` does that on a Windows runner when the workflow is dispatched or a `v*` tag is pushed.
+- Windows: `packaging/windows/build-release.ps1` packs a release `boom-box.exe` with the voiceprint model, ONNX Runtime and the runtime DLLs it loads (`packaging/windows/runtime`), the installer scripts, the license and the third-party notice. It writes `Boom-Box-Setup-<version>.zip` (the zip the in-app update check offers), an identical portable zip, and `SHA256SUMS.txt`. Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds on a Windows runner and publishes a GitHub release with those files and the notes in `docs/releases/<tag>.md`.
 
 ## License
 

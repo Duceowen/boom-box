@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "boombox-app"
-version = "0.4.4"
+version = "0.5.0"
 dependencies = [
  "boombox-backend",
  "boombox-config",
@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "boombox-backend"
-version = "0.4.4"
+version = "0.5.0"
 dependencies = [
  "boombox-config",
  "boombox-dsp",
@@ -306,7 +306,7 @@ dependencies = [
 
 [[package]]
 name = "boombox-config"
-version = "0.4.4"
+version = "0.5.0"
 dependencies = [
  "boombox-dsp",
  "serde",
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "boombox-dsp"
-version = "0.4.4"
+version = "0.5.0"
 dependencies = [
  "dfn3_rs",
  "nnnoiseless",
@@ -333,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "boombox-engine"
-version = "0.4.4"
+version = "0.5.0"
 dependencies = [
  "boombox-config",
  "boombox-dsp",
@@ -551,7 +551,7 @@ dependencies = [
 
 [[package]]
 name = "command-center"
-version = "0.4.4"
+version = "0.5.0"
 dependencies = [
  "eframe",
  "egui",
