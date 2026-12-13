@@ -211,6 +211,7 @@ impl Session {
             saved_comms_playback: String::new(),
             saved_comms_capture: String::new(),
             saved_capture: String::new(),
+            virtual_status: String::new(),
         }
     }
 
