@@ -891,56 +891,63 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
     }
 
     fn diagnostics_page(&mut self, ui: &mut Ui, colors: &Colors) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             page_header(ui, colors, &self.t("nav.diagnostics.title"), &self.t("nav.diagnostics.hint"));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Meter floor").size(12.0).color(colors.text_muted));
-                for floor in [-90.0_f32, -60.0, -40.0, -30.0] {
-                    let text = format!("{:.0} dB", floor);
-                    if ui.selectable_value(&mut self.meter_floor_db, floor, text).clicked() { self.meter_floor_db = floor; }
+            let floor = self.meter_floor_db;
+
+            diag_card(ui, colors, "Microphone", colors.mic, |ui| {
+                level_row(ui, colors, "Your mic", self.snap.mic_in_rms, self.snap.mic_in_peak, None, colors.mic, floor);
+                level_row(ui, colors, "Sent to calls", self.snap.mic_rms, self.snap.mic_peak, None, colors.ok, floor);
+                if self.config.monitor_mic {
+                    level_row(ui, colors, "Sidetone", self.snap.sidetone_rms, self.snap.sidetone_peak, None, colors.accent, floor);
+                }
+                let profile = &self.config.mic.voice_profile;
+                if self.config.mic.voice.mode == VoiceMode::MyVoice && !profile.is_empty() && !self.config.mic.voice_profile_invalid {
+                    ui.add_space(2.0);
+                    self.match_meter(ui, colors);
                 }
             });
-            ui.label(RichText::new("Bars show RMS; white tick is peak hold. Values are RMS / peak dBFS.").size(12.0).color(colors.text_muted));
-            ui.add_space(10.0);
 
-            Frame::new().fill(colors.bg_elevated).corner_radius(CornerRadius::same(12)).inner_margin(14.0).show(ui, |ui| {
-                ui.label(RichText::new("Microphone / Sidetone").strong().color(colors.mic));
-                db_meter(ui, "Raw mic", self.snap.mic_in_rms, self.snap.mic_in_peak, colors.mic, colors, self.meter_floor_db);
-                db_meter(ui, "Headset reference", self.snap.aec_ref_rms, self.snap.aec_ref_peak, colors.accent, colors, self.meter_floor_db);
-                db_meter(ui, "AEC residual", self.snap.aec_residual_rms, self.snap.aec_residual_peak, colors.ok, colors, self.meter_floor_db);
-                db_meter(ui, "Sidetone", self.snap.sidetone_rms, self.snap.sidetone_peak, colors.mic, colors, self.meter_floor_db);
-                db_meter(ui, "Cleaned mic", self.snap.mic_rms, self.snap.mic_peak, colors.warning, colors, self.meter_floor_db);
-                ui.add_space(6.0);
-                ui.label(RichText::new(format!(
-                    "AEC lag: {} samples · {:.1} ms · {}",
-                    self.snap.aec_lag,
-                    self.snap.aec_lag as f32 / 48.0,
-                    if self.snap.aec_frozen { "frozen (near-field/no reference)" } else { "adapting" }
-                )).size(12.0).color(colors.text_muted));
-                ui.add_space(8.0);
-                spectrum_view(ui, "Raw mic spectrum", &self.snap.mic_spectrum, colors.mic, colors, self.meter_floor_db);
-                spectrum_view(ui, "Sidetone spectrum", &self.snap.sidetone_spectrum, colors.accent, colors, self.meter_floor_db);
-            });
-
-            ui.add_space(10.0);
-            Frame::new().fill(colors.bg_elevated).corner_radius(CornerRadius::same(12)).inner_margin(14.0).show(ui, |ui| {
-                ui.label(RichText::new("Channels").strong().color(colors.text));
+            diag_card(ui, colors, "Channels", colors.text, |ui| {
                 for (index, name) in ["Game", "Chat", "Media", "Aux"].iter().enumerate() {
                     let input = self.snap.channel_in_peaks[index];
                     let post = self.snap.channel_post_peaks[index];
-                    db_meter(ui, &format!("{name} input"), input, input, colors.accent, colors, self.meter_floor_db);
-                    db_meter(ui, &format!("{name} post"), post, post, colors.ok, colors, self.meter_floor_db);
+                    level_row(ui, colors, name, post, post, Some(input), colors.channel(index), floor);
                 }
+                ui.label(RichText::new("The faint bar is what the app sends; the bright bar is after your volume.").size(11.0).color(colors.text_muted));
             });
 
-            ui.add_space(10.0);
-            Frame::new().fill(colors.bg_elevated).corner_radius(CornerRadius::same(12)).inner_margin(14.0).show(ui, |ui| {
-                ui.label(RichText::new("Output").strong().color(colors.text));
-                db_meter(ui, "Headphones", self.snap.headphone_peak, self.snap.headphone_peak, colors.danger, colors, self.meter_floor_db);
+            diag_card(ui, colors, "Headphones", colors.text, |ui| {
+                level_row(ui, colors, "Output", self.snap.headphone_peak, self.snap.headphone_peak, None, colors.accent, floor);
             });
+
+            egui::CollapsingHeader::new(RichText::new("Details for troubleshooting").size(13.0).color(colors.text_muted))
+                .id_salt("diag-details")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Meter range").size(12.0).color(colors.text_muted));
+                        for choice in [-90.0_f32, -60.0, -40.0] {
+                            ui.selectable_value(&mut self.meter_floor_db, choice, format!("{choice:.0} dB"));
+                        }
+                    });
+                    ui.add_space(4.0);
+                    level_row(ui, colors, "Echo reference", self.snap.aec_ref_rms, self.snap.aec_ref_peak, None, colors.accent, floor);
+                    level_row(ui, colors, "Echo left over", self.snap.aec_residual_rms, self.snap.aec_residual_peak, None, colors.ok, floor);
+                    ui.label(RichText::new(format!(
+                        "Echo delay {:.1} ms, {}",
+                        self.snap.aec_lag as f32 / 48.0,
+                        if self.snap.aec_frozen { "paused" } else { "adapting" }
+                    )).size(11.0).color(colors.text_muted));
+                    ui.add_space(6.0);
+                    spectrum_view(ui, "Mic spectrum", &self.snap.mic_spectrum, colors.mic, colors, floor);
+                    if self.config.monitor_mic {
+                        spectrum_view(ui, "Sidetone spectrum", &self.snap.sidetone_spectrum, colors.accent, colors, floor);
+                    }
+                    ui.label(RichText::new("Bars show average level; the white tick is the recent peak (dBFS).").size(11.0).color(colors.text_muted));
+                });
         });
     }
-
     fn settings_page(&mut self, ui: &mut Ui, colors: &Colors) {
         egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui, |ui| {
             page_header(ui, colors, &self.t("section.settings"), &self.t("nav.settings.hint"));
@@ -1994,6 +2001,43 @@ fn db_norm(linear: f32, floor_db: f32) -> f32 {
         return 0.0;
     }
     ((20.0 * linear.log10() - floor_db) / -floor_db).clamp(0.0, 1.0)
+}
+
+/// A titled card on the Diagnostics page.
+fn diag_card(ui: &mut Ui, colors: &Colors, title: &str, accent: Color32, body: impl FnOnce(&mut Ui)) {
+    Frame::new().fill(colors.bg_elevated).corner_radius(CornerRadius::same(12)).inner_margin(14.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(title).size(14.0).strong().color(accent));
+        ui.add_space(6.0);
+        body(ui);
+    });
+    ui.add_space(10.0);
+}
+
+/// One level: a name, a bar across the card and a single number. `ghost`
+/// draws a faint bar behind it (a channel's level before its volume).
+fn level_row(ui: &mut Ui, colors: &Colors, label: &str, level: f32, peak: f32, ghost: Option<f32>, color: Color32, floor_db: f32) {
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(Vec2::new(110.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.label(RichText::new(label).size(12.5).color(colors.text));
+        });
+        let width = (ui.available_width() - 64.0).max(80.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 8.0), Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(4), colors.bg);
+        let bar = |value: f32| Rect::from_min_size(rect.min, Vec2::new(rect.width() * db_norm(value, floor_db), rect.height()));
+        if let Some(ghost) = ghost {
+            painter.rect_filled(bar(ghost), CornerRadius::same(4), color.gamma_multiply(0.3));
+        }
+        let lit = if peak > 0.99 { colors.danger } else if peak > 0.89 { colors.warning } else { color };
+        painter.rect_filled(bar(level), CornerRadius::same(4), lit);
+        if peak > level {
+            let x = rect.left() + rect.width() * db_norm(peak, floor_db);
+            painter.line_segment([Pos2::new(x, rect.top() - 1.0), Pos2::new(x, rect.bottom() + 1.0)], Stroke::new(1.5_f32, colors.text));
+        }
+        let text = if 20.0 * level.max(1.0e-9).log10() < floor_db { "—".to_string() } else { format!("{:.0} dB", 20.0 * level.log10()) };
+        ui.label(RichText::new(text).size(12.0).monospace().color(colors.text_muted));
+    });
 }
 
 fn db_meter(ui: &mut Ui, label: &str, rms: f32, peak: f32, color: Color32, colors: &Colors, floor_db: f32) {
