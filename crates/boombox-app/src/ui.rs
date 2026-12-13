@@ -155,6 +155,7 @@ impl BoomBoxApp {
                 saved_comms_capture: self.config.saved_comms_capture.clone(),
                 saved_capture: self.config.saved_capture.clone(),
                 channel_outputs: std::array::from_fn(|index| self.config.channels[index].output_device.clone()),
+                virtual_devices: self.config.windows_virtual_devices,
             });
         }
         self.dirty = Some(Instant::now());
@@ -944,7 +945,13 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
             page_header(ui, colors, &self.t("section.settings"), &self.t("nav.settings.hint"));
             self.options_panel(ui, colors);
             ui.add_space(10.0);
-            ui.label(RichText::new(self.t("stream.title")).size(18.0).strong().color(colors.text));
+            #[cfg(windows)]
+            {
+                ui.label(RichText::new(self.t("vdev.title")).size(18.0).strong().color(colors.text));
+                ui.add_space(6.0);
+                self.devices_panel(ui, colors);
+                ui.add_space(10.0);
+            }            ui.label(RichText::new(self.t("stream.title")).size(18.0).strong().color(colors.text));
             ui.add_space(6.0);
             self.stream_panel(ui, colors);
             ui.add_space(10.0);
@@ -955,6 +962,21 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
             ui.label(RichText::new(self.t("section.mic")).size(18.0).strong().color(colors.text));
             ui.add_space(6.0);
             self.mic_panel(ui, colors);
+        });
+    }
+
+    /// Boom-Box's own devices (Windows): served over USB/IP, so they need
+    /// usbip-win2 but no driver of ours.
+    #[cfg(windows)]
+    fn devices_panel(&mut self, ui: &mut Ui, colors: &Colors) {
+        Frame::new().fill(colors.bg_elevated).corner_radius(CornerRadius::same(12)).inner_margin(10.0).show(ui, |ui| {
+            ui.label(RichText::new(self.t("vdev.hint")).size(12.5).color(colors.text_muted));
+            ui.add_space(4.0);
+            let mut on = self.config.windows_virtual_devices;
+            if ui.checkbox(&mut on, self.t("vdev.on")).changed() { self.config.windows_virtual_devices = on; self.push(); }
+            if !self.snap.virtual_status.is_empty() {
+                ui.label(RichText::new(&self.snap.virtual_status).size(12.0).color(colors.text));
+            }
         });
     }
 

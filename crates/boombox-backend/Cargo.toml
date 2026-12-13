@@ -22,6 +22,7 @@ libpulse-simple-binding = "2"
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.28"
+boombox-vdev = { workspace = true }
 winreg = "0.55"
 windows = { version = "0.61", features = [
     "Win32_Foundation",

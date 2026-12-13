@@ -295,6 +295,7 @@ dependencies = [
  "boombox-config",
  "boombox-dsp",
  "boombox-engine",
+ "boombox-vdev",
  "libpulse-binding",
  "libpulse-simple-binding",
  "log",
@@ -343,7 +344,6 @@ dependencies = [
 name = "boombox-vdev"
 version = "0.5.1"
 dependencies = [
- "boombox-backend",
  "wasapi",
 ]
 

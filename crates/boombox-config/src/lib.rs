@@ -356,6 +356,10 @@ pub struct Config {
     pub windows_park_device: String,
     /// Windows: play the cleaned microphone into this output (the playback side of a cable).
     pub windows_mic_cable: String,
+    /// Windows: run Boom-Box's own devices (Game, Chat, Media, Aux, Silent,
+    /// Mic and Stream). Needs usbip-win2.
+    #[serde(default)]
+    pub windows_virtual_devices: bool,
     #[serde(deserialize_with = "deserialize_channels")]
     pub channels: [ChannelConfig; 4],
     pub pins: Vec<Pin>,
@@ -454,6 +458,7 @@ impl Default for Config {
             force_ignore_echo: false,
             windows_park_device: String::new(),
             windows_mic_cable: String::new(),
+            windows_virtual_devices: false,
             channels: {
                 let mut channels: [ChannelConfig; 4] =
                     std::array::from_fn(|_| ChannelConfig::default());

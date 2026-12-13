@@ -3,7 +3,7 @@
 //! back, how loud, at what pitch, with how many gaps, and roughly how late.
 //! Only ever opens Boom-Box's own devices.
 //!
-//!     vdev-check [--play Game] [--record Mic]
+//!     vdev-check [--play Game] [--record Mic] [--peak-db -12]
 
 #[cfg(not(windows))]
 fn main() {
@@ -26,6 +26,12 @@ mod check {
     use std::time::{Duration, Instant};
     use wasapi::{Device, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
 
+    /// --peak-db sets the tone's peak (default -12 dBFS).
+    fn tone_peak() -> f32 {
+        let db: f32 = arg("--peak-db", "-12").parse().unwrap_or(-12.0);
+        10f32.powf(db / 20.0)
+    }
+
     fn arg(name: &str, default: &str) -> String {
         let args: Vec<String> = std::env::args().collect();
         args.windows(2)
@@ -39,7 +45,7 @@ mod check {
     }
     const RATE: f32 = 48_000.0;
     const TONE_HZ: f32 = 1_000.0;
-    const TONE_PEAK: f32 = 0.25; // -12 dBFS
+
     const LEAD_S: f32 = 0.5;
     const TONE_S: f32 = 2.0;
     const TAIL_S: f32 = 0.7;
@@ -91,7 +97,7 @@ mod check {
         let signal: Vec<f32> = (0..total_frames)
             .map(|n| {
                 if (tone_start..tone_end).contains(&n) {
-                    TONE_PEAK * (std::f32::consts::TAU * TONE_HZ * n as f32 / RATE).sin()
+                    tone_peak() * (std::f32::consts::TAU * TONE_HZ * n as f32 / RATE).sin()
                 } else {
                     0.0
                 }
@@ -214,7 +220,7 @@ mod check {
             "recorded {:.2} s, capture discontinuities: {gaps}",
             rec.len() as f32 / RATE
         );
-        let threshold = TONE_PEAK * 0.3;
+        let threshold = tone_peak() * 0.3;
         let Some(onset) = rec.iter().position(|s| s.abs() > threshold) else {
             println!("RESULT: no tone came back");
             return;
@@ -249,7 +255,7 @@ mod check {
             "tone back: {:.2} s long, {:.1} dBFS RMS (sent {:.1}), {:.0} Hz (sent {:.0}), dropouts {}",
             heard_s,
             20.0 * rms.max(1e-9).log10(),
-            20.0 * (TONE_PEAK / 2f32.sqrt()).log10(),
+            20.0 * (tone_peak() / 2f32.sqrt()).log10(),
             hz,
             TONE_HZ,
             dropouts

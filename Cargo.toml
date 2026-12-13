@@ -31,3 +31,4 @@ boombox-dsp = { path = "crates/boombox-dsp" }
 boombox-config = { path = "crates/boombox-config" }
 boombox-engine = { path = "crates/boombox-engine" }
 boombox-backend = { path = "crates/boombox-backend" }
+boombox-vdev = { path = "crates/boombox-vdev" }

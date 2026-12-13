@@ -114,19 +114,46 @@ Communications playback and Stream for both microphone roles). While
 `boombox-vdev` runs, a guard puts back whatever default was there before
 whenever Windows moves one onto a Boom-Box device.
 
+### In Boom-Box (2026-12-13)
+
+Settings → "Boom-Box devices" (`windows_virtual_devices`, off by default)
+runs the same server inside Boom-Box, on 127.0.0.1:3241, and attaches the
+seven cards with usbip-win2's `usbip.exe` (`crates/boombox-backend/src/windows/vdev.rs`):
+
+- What programs play into Boom-Box Game, Chat, Media or Aux is added to
+  that channel, through a `ClockBuffer` (the USB side runs on the system
+  clock, the mixer on the headphones').
+- A program whose live audio sessions are all on those four speakers is
+  not also captured directly, so it is heard once, and it is not moved to
+  the "Move apps to" device, so the device the user picked stays.
+- Boom-Box Silent drops everything: a place to move apps to.
+- Boom-Box Mic carries the cleaned microphone (silence while the mic
+  output is forced off), Boom-Box Stream the stream mix (silence while
+  Streamer Mode is off).
+- With "make Boom-Box the default" on, Line (Boom-Box Mic) becomes the
+  Windows default microphone for every role, in place of the cable's
+  recording side. The existing default handling also undoes Windows
+  picking the new cards as defaults on its own.
+- usbip-win2 reconnects attached cards by itself, so after Boom-Box quits
+  and starts again they come back. They are detached only when the
+  setting is turned off (or found attached at start while it is off).
+
+Tested live: all seven appeared, the default microphone moved to Boom-Box
+Mic while playback defaults stayed, a tone into Boom-Box Game came out of
+Boom-Box Stream (57 ms), a tone into Aux showed on the Aux meter, and the
+test tool was not captured twice. Turning it off removed the devices and
+put CABLE Output back as the microphone.
+
 Still open:
 
-- Windows reports capture "discontinuity" flags (70-90 in 3.6 s) with no
-  audio missing; probably the harmless pipe resets.
-- Connect the cards to the engine in place of process loopback and the
-  VB-CABLE / Voicemeeter devices, run the server inside Boom-Box, and
-  attach the cards at login.
-- usbip-win2 has to be installed; Boom-Box's installer would need to
-  offer it.
-
-To try it: `boombox-vdev` (add `BOOMBOX_VDEV_TRACE=1` for a request log),
-then `usbip attach -r 127.0.0.1 -b 1-1` for each of 1-1 to 1-7, then
-`vdev-check --play Game --record Mic`, then `usbip detach --all`.
+- Not yet tried with real programs pointed at the devices (Discord on
+  Boom-Box Chat and Boom-Box Mic, OBS on Boom-Box Stream).
+- Turning the setting on and off from the window while running (tested
+  only across restarts).
+- Windows reports occasional capture "discontinuity" flags with no audio
+  missing.
+- usbip-win2 has to be installed; the installer would need to offer it.
+  A release needs product IDs of its own instead of pid.codes test IDs.
 ## Proposed shape (own kernel driver)
 
 Keep the driver as small as possible. It only moves audio between Windows

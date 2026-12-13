@@ -43,6 +43,8 @@ pub struct Snapshot {
     pub enroll_elapsed_ms: u32,
     pub enroll_peak: f32,
     pub warning: Option<String>,
+    /// Boom-Box's own devices: empty when off, else how they are doing.
+    pub virtual_status: String,
     /// Devices Windows was using before BoomBox changed the defaults. Empty until
     /// that happens.
     pub saved_console: String,
@@ -84,6 +86,7 @@ impl Default for Snapshot {
             enroll_elapsed_ms: 0,
             enroll_peak: 0.0,
             warning: None,
+            virtual_status: String::new(),
             saved_console: String::new(),
             saved_multimedia: String::new(),
             saved_comms_playback: String::new(),
@@ -127,6 +130,8 @@ pub struct HostOptions {
     pub saved_capture: String,
     /// Per-channel playback device. Empty means the headphones.
     pub channel_outputs: [String; 4],
+    /// Run Boom-Box's own devices (needs usbip-win2).
+    pub virtual_devices: bool,
 }
 
 impl Default for HostOptions {
@@ -153,6 +158,7 @@ impl Default for HostOptions {
             saved_comms_capture: String::new(),
             saved_capture: String::new(),
             channel_outputs: std::array::from_fn(|_| String::new()),
+            virtual_devices: false,
         }
     }
 }

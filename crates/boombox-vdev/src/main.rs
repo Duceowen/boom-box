@@ -12,8 +12,9 @@
 //! Chat=Stream). Everything else played is dropped; unjoined inputs are
 //! silent.
 //!
-//! Windows tends to make a new sound card a default device by itself. While
-//! this runs, any default Windows moves onto a Boom-Box device is put back.
+//! This is a test tool. Boom-Box itself runs the same server when its
+//! "Boom-Box devices" setting is on, and that also stops Windows making the
+//! new devices defaults by itself, which this tool does not.
 //!
 //! Run it, then in another terminal attach each card:
 //!     usbip attach -r 127.0.0.1 -b 1-1      (and 1-2 ... 1-7)
@@ -22,8 +23,7 @@
 //!
 //! See docs/VIRTUAL-DEVICES.md.
 
-mod descriptors;
-mod usbip;
+use boombox_vdev::{descriptors, usbip};
 
 use std::net::TcpListener;
 use std::sync::atomic::Ordering;
@@ -96,9 +96,6 @@ fn main() {
     }
     eprintln!("cables: {}", cables.join(", "));
 
-    #[cfg(windows)]
-    thread::spawn(guard::run);
-
     {
         let cards = cards.clone();
         thread::spawn(move || {
@@ -141,66 +138,4 @@ fn main() {
 
 fn short_name(product: &str) -> &str {
     product.trim_start_matches("Boom-Box ")
-}
-
-/// Keeps Windows from making a Boom-Box device a default on its own.
-#[cfg(windows)]
-mod guard {
-    use std::thread;
-    use std::time::Duration;
-    use wasapi::{DeviceEnumerator, Direction, Role};
-
-    const ROLES: [(Role, i32); 3] = [
-        (Role::Console, 0),
-        (Role::Multimedia, 1),
-        (Role::Communications, 2),
-    ];
-
-    /// (id, friendly name) of a default device.
-    fn current(direction: Direction, role: Role) -> Option<(String, String)> {
-        let device = DeviceEnumerator::new()
-            .ok()?
-            .get_default_device_for_role(direction, role)
-            .ok()?;
-        Some((
-            device.get_id().ok()?,
-            device.get_friendlyname().unwrap_or_default(),
-        ))
-    }
-
-    fn is_ours(name: &str) -> bool {
-        name.contains("Boom-Box")
-    }
-
-    pub fn run() {
-        let _ = wasapi::initialize_mta();
-        let directions = [Direction::Render, Direction::Capture];
-        // What each default was before Windows changed it to one of ours.
-        let mut kept: Vec<Option<(String, String)>> = Vec::new();
-        for direction in directions {
-            for (role, _) in ROLES {
-                kept.push(current(direction, role).filter(|(_, name)| !is_ours(name)));
-            }
-        }
-        loop {
-            thread::sleep(Duration::from_millis(500));
-            let mut slot = 0;
-            for direction in directions {
-                for (role, number) in ROLES {
-                    let now = current(direction, role);
-                    match (&now, &kept[slot]) {
-                        (Some((_, name)), Some((old_id, old_name))) if is_ours(name) => {
-                            match boombox_backend::set_default_endpoint(old_id, number) {
-                                Ok(()) => eprintln!("guard: Windows made {name} a default ({direction:?}, {role:?}); put {old_name} back"),
-                                Err(err) => eprintln!("guard: could not put {old_name} back: {err}"),
-                            }
-                        }
-                        (Some((_, name)), _) if !is_ours(name) => kept[slot] = now.clone(),
-                        _ => {}
-                    }
-                    slot += 1;
-                }
-            }
-        }
-    }
 }

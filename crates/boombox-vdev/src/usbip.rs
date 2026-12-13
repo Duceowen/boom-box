@@ -14,7 +14,7 @@ use crate::descriptors as desc;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -42,9 +42,19 @@ pub fn bus_id(index: usize) -> String {
     format!("{BUS_NUM}-{}", index + 1)
 }
 
-/// 16-bit stereo audio in flight between a card and whoever uses it: the
-/// engine (later), or another card (the test cable). A byte FIFO that
-/// always holds whole frames, capped at 200 ms.
+/// Where a card's audio goes or comes from. Audio is 48 kHz 16-bit stereo,
+/// little-endian, whole frames. Called on the server's threads, once per
+/// USB request (about every 10 ms).
+pub trait Port: Send + Sync {
+    /// A speaker card: Windows played these bytes.
+    fn played(&self, bytes: &[u8]);
+    /// A line card: fill `out` with what Windows will record. Return false
+    /// if there was not enough audio (the rest is silence).
+    fn fill(&self, out: &mut [u8]) -> bool;
+}
+
+/// 16-bit stereo audio in flight between two cards (a test cable). A byte
+/// FIFO that always holds whole frames, capped at 200 ms.
 #[derive(Default)]
 pub struct Pipe {
     buffer: Mutex<VecDeque<u8>>,
@@ -76,12 +86,21 @@ impl Pipe {
     }
 }
 
-/// One pretend sound card: its descriptors, its pipe, and counters.
+impl Port for Pipe {
+    fn played(&self, bytes: &[u8]) {
+        self.push(bytes);
+    }
+    fn fill(&self, out: &mut [u8]) -> bool {
+        self.pull(out)
+    }
+}
+
+/// One pretend sound card: its descriptors, its port, and counters.
 pub struct Card {
     pub spec: desc::CardSpec,
-    /// Speaker: what programs played lands here. Line: what programs
-    /// record is taken from here.
-    pub pipe: Arc<Pipe>,
+    /// Speaker: what programs played goes here. Line: what programs
+    /// record comes from here.
+    pub port: Arc<dyn Port>,
     pub packets: AtomicU64,
     pub short_packets: AtomicU64,
     /// Loudest sample played into a speaker since last read (0..32767).
@@ -90,10 +109,10 @@ pub struct Card {
 }
 
 impl Card {
-    pub fn new(spec: desc::CardSpec, pipe: Arc<Pipe>) -> Arc<Self> {
+    pub fn new(spec: desc::CardSpec, port: Arc<dyn Port>) -> Arc<Self> {
         Arc::new(Self {
             spec,
-            pipe,
+            port,
             packets: AtomicU64::new(0),
             short_packets: AtomicU64::new(0),
             peak: AtomicU32::new(0),
@@ -107,11 +126,11 @@ impl Card {
             peak = peak.max(i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs() as u32);
         }
         self.peak.fetch_max(peak, Ordering::Relaxed);
-        self.pipe.push(bytes);
+        self.port.played(bytes);
     }
 
     fn record(&self, out: &mut [u8]) {
-        if !self.pipe.pull(out) {
+        if !self.port.fill(out) {
             self.short_packets.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -303,7 +322,21 @@ fn ret_unlink(seqnum: u32, status: i32) -> Vec<u8> {
 const INTERFACE_LIST: [u8; 8] = [1, 1, 0, 0, 1, 2, 0, 0];
 
 pub fn serve(listener: TcpListener, cards: Arc<Vec<Arc<Card>>>) -> io::Result<()> {
+    serve_until(listener, cards, &AtomicBool::new(false))
+}
+
+/// Serve until `stop` is set. The accept loop only notices `stop` when the
+/// next connection arrives, so whoever sets it should then connect once.
+/// Cards already attached keep running until usbip detaches them.
+pub fn serve_until(
+    listener: TcpListener,
+    cards: Arc<Vec<Arc<Card>>>,
+    stop: &AtomicBool,
+) -> io::Result<()> {
     for stream in listener.incoming() {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         let stream = stream?;
         let cards = cards.clone();
         thread::spawn(move || {

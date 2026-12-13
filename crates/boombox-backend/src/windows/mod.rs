@@ -14,7 +14,7 @@
 //! heard alongside BoomBox, and the cleaned microphone stays inside BoomBox.
 
 mod policy;
-pub use policy::set_default_endpoint;
+mod vdev;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -104,6 +104,9 @@ struct Shared {
     enroll_elapsed: AtomicU32,
     enroll_peak: AtomicU32,
     warning: Mutex<Option<String>>,
+    /// Run Boom-Box's own devices, and how they are doing.
+    virtual_devices: AtomicBool,
+    virtual_status: Arc<Mutex<String>>,
 }
 
 pub struct Session {
@@ -118,6 +121,11 @@ impl Session {
         // Undo damage from a previous instance that was killed instead of
         // closed. This is what makes an app "lose its sound" after BoomBox exits.
         restore_stale_state();
+        if !config.windows_virtual_devices {
+            let _ = thread::Builder::new()
+                .name("boombox-vdev-cleanup".into())
+                .spawn(vdev::detach_leftovers);
+        }
         let shared = Arc::new(Shared {
             dsp: Mutex::new(DspParams::from_config(config)),
             pins: Mutex::new(config.pins.clone()),
@@ -183,6 +191,8 @@ impl Session {
             enroll_peak: AtomicU32::new(0),
             target_enrollment: Mutex::new(None),
             warning: Mutex::new(None),
+            virtual_devices: AtomicBool::new(config.windows_virtual_devices),
+            virtual_status: Arc::new(Mutex::new(String::new())),
         });
         let running = Arc::new(AtomicBool::new(true));
         let (scan_tx, scan_rx) = mpsc::channel();
@@ -284,6 +294,11 @@ impl Session {
             saved_comms_playback: lock_string(&self.shared.saved_comms_playback),
             saved_comms_capture: lock_string(&self.shared.saved_comms_capture),
             saved_capture: lock_string(&self.shared.saved_capture),
+            virtual_status: if self.shared.virtual_devices.load(Ordering::Relaxed) {
+                lock_string(&self.shared.virtual_status)
+            } else {
+                String::new()
+            },
         }
     }
 
@@ -381,6 +396,9 @@ impl Session {
         self.shared
             .force_ignore_echo
             .store(options.force_ignore_echo, Ordering::Relaxed);
+        self.shared
+            .virtual_devices
+            .store(options.virtual_devices, Ordering::Relaxed);
         store_if(&self.shared.mic_cable, &options.mic_cable);
         store_if(&self.shared.park_device, &options.park_device);
         store_if(&self.shared.playback_id, &options.playback_id);
@@ -859,9 +877,30 @@ fn engine(
     let mut m_wake_max_us = 0u64;
     let mut m_timeouts = 0u64;
     let mut m_frames_total = 0u64;
+    let mut devices: Option<vdev::Devices> = None;
+    let mut next_devices_attempt = Instant::now();
 
     while running.load(Ordering::Relaxed) {
-        while let Ok(command) = commands.try_recv() {
+        // Boom-Box's own devices. Starting only binds a port and starts
+        // threads; attaching and detaching happen in the background.
+        let want_devices = shared.virtual_devices.load(Ordering::Relaxed);
+        if want_devices && devices.is_none() && Instant::now() >= next_devices_attempt {
+            match vdev::Devices::start(shared.virtual_status.clone()) {
+                Ok(started) => devices = Some(started),
+                Err(err) => {
+                    log::warn!("Boom-Box devices: {err}");
+                    if let Ok(mut slot) = shared.virtual_status.lock() {
+                        *slot = err;
+                    }
+                    next_devices_attempt = Instant::now() + Duration::from_secs(10);
+                }
+            }
+        } else if !want_devices {
+            if let Some(stopping) = devices.take() {
+                stopping.turn_off();
+                next_devices_attempt = Instant::now() + Duration::from_secs(5);
+            }
+        }        while let Ok(command) = commands.try_recv() {
             match command {
                 CaptureCommand::Add(capture) => {
                     if let Some(previous) = captures.insert(capture.pid, capture) {
@@ -1212,6 +1251,9 @@ fn engine(
                 *dst += *sample;
             }
         }
+        if let Some(open) = devices.as_mut() {
+            open.add_channels(&mut buffers.inputs, &mut buffers.chunk);
+        }
         for pid in dead_captures {
             if let Some(capture) = captures.remove(&pid) {
                 let _ = retired_tx.send(Retired::Capture(pid, capture));
@@ -1485,7 +1527,11 @@ fn engine(
             &buffers.stream,
             &mut buffers.channel_bytes,
         );
-        write_channel_outputs(
+        if let Some(open) = devices.as_mut() {
+            let mic = if force_ignore_echo { None } else { Some(buffers.mic_out.as_slice()) };
+            let stream = if control.dsp.stream_mix { Some(buffers.stream.as_slice()) } else { None };
+            open.write_lines(mic, stream, block);
+        }        write_channel_outputs(
             &mut extras,
             channel_outputs,
             playback,
@@ -2013,6 +2059,10 @@ fn scan_captures(
         // while audio may be produced by child processes in the tree.
         wanted.entry(root).or_insert((*channel, true));
     }
+    // Programs that play only into Boom-Box's own channel speakers are in
+    // the mix through those devices already; capturing them too would play
+    // them twice. Moving them would undo the user's choice of device.
+    wanted.retain(|root, _| !plays_only_into_boombox(*root, &sessions, &parents));
     note_new_sessions(seen_sessions, &sessions, &wanted);
     let mut live = Vec::new();
     let silence = shared.silence_apps.load(Ordering::Relaxed);
@@ -2111,6 +2161,15 @@ fn scan_captures(
         wanted: specs,
         live,
     }
+}
+
+/// True when every live audio session of `root`'s process tree is on one of
+/// Boom-Box's channel speakers (Game, Chat, Media, Aux).
+fn plays_only_into_boombox(root: u32, sessions: &[SessionHit], parents: &HashMap<u32, u32>) -> bool {
+    let members: HashSet<u32> = process_tree_members(root, parents).into_iter().chain([root]).collect();
+    // State 3 is "expired": a stream that is gone.
+    let mut live = sessions.iter().filter(|hit| members.contains(&hit.pid) && hit.state != 3).peekable();
+    live.peek().is_some() && live.all(|hit| vdev::is_channel_speaker(&hit.device))
 }
 
 fn start_capture(spec: CaptureSpec) -> Capture {
@@ -3280,7 +3339,7 @@ fn sync_windows_default(shared: &Shared, applied: &mut bool) {
     // When the cleaned microphone goes into a cable, the cable's recording
     // side is the microphone other programs should get, for "Default" as well
     // as for calls. Otherwise only calls are pointed at the input device.
-    let cable_mic = cable_capture_id(shared);
+    let cable_mic = programs_mic_id(shared);
     let mic = cable_mic.clone().unwrap_or_else(|| lock_string(&shared.comms_capture_id));
     for (role, want_id) in [(0i32, playback.as_str()), (1i32, playback.as_str())] {
         if !want_id.is_empty() && current_default(false, role_from_i32(role)).as_deref() != Some(want_id) {
@@ -3307,6 +3366,24 @@ fn sync_windows_default(shared: &Shared, applied: &mut bool) {
         }
     }
     *applied = true;
+}
+
+/// The recording device other programs should use as the microphone:
+/// "Line (Boom-Box Mic)" while Boom-Box's own devices are on, else the
+/// recording side of the microphone cable.
+fn programs_mic_id(shared: &Shared) -> Option<String> {
+    boombox_mic_id(shared).or_else(|| cable_capture_id(shared))
+}
+
+fn boombox_mic_id(shared: &Shared) -> Option<String> {
+    if !shared.virtual_devices.load(Ordering::Relaxed) {
+        return None;
+    }
+    let wanted = format!("({})", vdev::MIC_DEVICE);
+    list_endpoints(Direction::Capture)
+        .into_iter()
+        .find(|device| device.description.contains(&wanted))
+        .map(|device| device.name)
 }
 
 /// The recording side of the virtual microphone cable ("CABLE Output" for
@@ -3336,7 +3413,7 @@ fn not_a_real_mic(id: &str, shared: &Shared) -> bool {
     if id.is_empty() {
         return false;
     }
-    if cable_capture_id(shared).as_deref() == Some(id) {
+    if cable_capture_id(shared).as_deref() == Some(id) || boombox_mic_id(shared).as_deref() == Some(id) {
         return true;
     }
     let park = lock_string(&shared.park_device);

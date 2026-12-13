@@ -9,6 +9,9 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "boombox-vdev"
 path = "src/main.rs"
@@ -19,4 +22,3 @@ path = "src/bin/vdev-check.rs"
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.28"
-boombox-backend = { workspace = true }
