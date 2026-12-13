@@ -111,6 +111,8 @@ pub struct HostOptions {
     /// Device the sidetone plays into. Empty, or the same as the playback device,
     /// mixes the sidetone into the headphones instead.
     pub sidetone_output: String,
+    /// Windows: the playback device the stream mix is played into. Empty: none.
+    pub stream_device: String,
     pub force_ignore_echo: bool,
     /// Playback device BoomBox is using. Empty means the current Windows default.
     pub playback_id: String,
@@ -140,6 +142,7 @@ impl Default for HostOptions {
             ambient_threshold_db: -42.0,
             ambient_range_db: -18.0,
             sidetone_output: String::new(),
+            stream_device: String::new(),
             force_ignore_echo: false,
             playback_id: String::new(),
             comms_playback_id: String::new(),

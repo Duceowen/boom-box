@@ -363,6 +363,46 @@ pub struct Config {
     /// Headset correction, bass control and crossfeed for what you hear.
     #[serde(default)]
     pub headphones: HeadphoneParams,
+    /// What goes into the stream mix (Streamer Mode), and how loud.
+    #[serde(default)]
+    pub stream: StreamConfig,
+}
+
+/// The stream mix: what a streaming program hears when it captures
+/// Boom-Box's stream output instead of the whole desktop. Separate levels
+/// from the headphones, and each source can be left off entirely, so music
+/// or a video playing for you does not end up on stream.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StreamConfig {
+    /// Overall stream level. The headphone master does not touch the stream.
+    pub master: f32,
+    /// Put the cleaned microphone in the stream mix.
+    pub mic: bool,
+    pub mic_volume: f32,
+    /// Game, Chat, Media, Aux: on the stream or not.
+    pub channels: [bool; 4],
+    /// Game, Chat, Media, Aux: stream level, separate from what you hear.
+    pub volumes: [f32; 4],
+    /// Windows: the playback device the stream mix is played into. Pick the
+    /// playback side of a cable and capture its recording side in OBS.
+    /// Empty: the stream mix is not played anywhere.
+    pub windows_device: String,
+}
+
+impl Default for StreamConfig {
+    fn default() -> Self {
+        Self {
+            master: 1.0,
+            mic: true,
+            mic_volume: 1.0,
+            // Your voice and the game. Chat is one switch away; music and
+            // videos stay private unless you put them on.
+            channels: [true, false, false, false],
+            volumes: [1.0; 4],
+            windows_device: String::new(),
+        }
+    }
 }
 
 fn deserialize_channels<'de, D>(deserializer: D) -> Result<[ChannelConfig; 4], D::Error>
@@ -427,6 +467,7 @@ impl Default for Config {
             pins: Vec::new(),
             mic: MicConfig::default(),
             headphones: HeadphoneParams::default(),
+            stream: StreamConfig::default(),
         }
     }
 }
@@ -434,6 +475,16 @@ impl Default for Config {
 impl Config {
     pub fn sanitize(&mut self) {
         self.version = CONFIG_VERSION;
+        {
+            let max_volume = if self.allow_volume_over_100 { 1.5 } else { 1.0 };
+            let clean = |v: f32| if v.is_finite() { v.clamp(0.0, max_volume) } else { 1.0 };
+            self.stream.master = clean(self.stream.master);
+            self.stream.mic_volume = clean(self.stream.mic_volume);
+            for volume in &mut self.stream.volumes {
+                *volume = clean(*volume);
+            }
+            self.stream.windows_device = self.stream.windows_device.trim().to_string();
+        }
         if self.theme_id.trim().is_empty() {
             self.theme_id = "default".to_string();
         }

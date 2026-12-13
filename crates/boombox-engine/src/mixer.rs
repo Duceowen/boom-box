@@ -83,6 +83,11 @@ pub struct DspParams {
     pub balance: f32,
     pub apply_balance_to_stream: bool,
     pub stream_mix: bool,
+    /// Stream mix levels: overall, per channel (0 = left off the stream),
+    /// and the microphone (0 = left off).
+    pub stream_master: f32,
+    pub stream_channels: [f32; 4],
+    pub stream_mic: f32,
     pub channels: [ChannelDsp; 4],
     pub mic: MicDsp,
     pub headphones: boombox_dsp::HeadphoneParams,
@@ -108,6 +113,19 @@ impl DspParams {
             balance: config.balance.clamp(-1.0, 1.0),
             apply_balance_to_stream: config.apply_balance_to_stream,
             stream_mix: config.stream_mix,
+            stream_master: config.stream.master.clamp(0.0, max_volume),
+            stream_channels: std::array::from_fn(|index| {
+                if config.stream.channels[index] {
+                    config.stream.volumes[index].clamp(0.0, max_volume)
+                } else {
+                    0.0
+                }
+            }),
+            stream_mic: if config.stream.mic {
+                config.stream.mic_volume.clamp(0.0, max_volume)
+            } else {
+                0.0
+            },
             channels: std::array::from_fn(|index| ChannelDsp {
                 volume: config.channels[index].volume.clamp(0.0, max_volume),
                 muted: config.channels[index].muted,
@@ -206,6 +224,8 @@ struct MicChain {
     proximity: boombox_dsp::Biquad,
     proximity_on: bool,
     gain: f32,
+    /// The microphone's level in the stream mix (smoothed like `gain`).
+    stream_gain: f32,
     mono: Vec<f32>,
     targeted: Vec<f32>,
     cleaned: Vec<f32>,
@@ -332,6 +352,7 @@ impl Mixer {
                 proximity: boombox_dsp::Biquad::identity(),
                 proximity_on: false,
                 gain: 1.0,
+                stream_gain: 0.0,
                 mono: vec![0.0; frames],
                 targeted: vec![0.0; frames],
                 cleaned: vec![0.0; frames],
@@ -387,6 +408,11 @@ impl Mixer {
             0.0
         } else {
             params.mic.volume
+        };
+        self.mic.stream_gain = if params.mic.muted || !params.stream_mix {
+            0.0
+        } else {
+            params.stream_mic.clamp(0.0, 1.5) * params.stream_master.clamp(0.0, 1.5)
         };
     }
 
@@ -567,9 +593,7 @@ impl Mixer {
                     if self.route_main[ch] {
                         headphones[i + side] += heard;
                     }
-                    if ch != 1 {
-                        stream[i + side] += sent;
-                    }
+                    stream[i + side] += sent;
                     peaks.channels[ch] = peaks.channels[ch].max(heard.abs());
                 }
             }
@@ -603,6 +627,12 @@ impl Mixer {
             0.0
         } else {
             params.mic.volume
+        };
+        // Not scaled by the mic fader: that one sets what the call hears.
+        let mic_stream_target = if params.mic.muted || !params.stream_mix {
+            0.0
+        } else {
+            params.stream_mic.clamp(0.0, 1.5) * params.stream_master.clamp(0.0, 1.5)
         };
         if params.mic.highpass != self.mic.highpass_on
             || (params.mic.highpass && (params.mic.highpass_hz - self.mic.highpass_hz).abs() > 0.5)
@@ -695,6 +725,9 @@ impl Mixer {
                 .eq
                 .process_pair(cleaned * gate * comp, cleaned * gate * comp);
             self.mic.gain += (mic_target - self.mic.gain) * self.gain_coeff;
+            self.mic.stream_gain += (mic_stream_target - self.mic.stream_gain) * self.gain_coeff;
+            stream[i] += left * self.mic.stream_gain;
+            stream[i + 1] += right * self.mic.stream_gain;
             let left = safety_limit(left * self.mic.gain);
             let right = safety_limit(right * self.mic.gain);
             mic_out[i] = left;
@@ -772,10 +805,17 @@ fn targets(params: &DspParams) -> [(f32, f32); 4] {
             channel.volume.clamp(0.0, 1.5)
         };
         let hp = base * factors[index] * master;
-        let stream = if params.apply_balance_to_stream {
-            base * factors[index]
+        // The stream has its own level per channel (0 when the channel is
+        // left off the stream), and its own master. Mute still mutes both.
+        let send = if channel.muted {
+            0.0
         } else {
-            base
+            params.stream_channels[index].clamp(0.0, 1.5) * params.stream_master.clamp(0.0, 1.5)
+        };
+        let stream = if params.apply_balance_to_stream {
+            send * factors[index]
+        } else {
+            send
         };
         (hp, stream)
     })
@@ -865,6 +905,74 @@ mod tests {
         let tail = &hp[hp.len() / 2..];
         // 0.4 x 0.5 fader x 1.25 master makeup.
         assert!((rms(tail) - 0.25).abs() < 0.01, "rms {}", rms(tail));
+    }
+
+    #[test]
+    fn the_stream_carries_only_the_sources_put_on_it() {
+        let mut mixer = Mixer::new();
+        let mut config = Config::default();
+        config.stream.channels = [true, false, false, false];
+        let mut params = silence_params();
+        params.stream_channels = DspParams::from_config(&config).stream_channels;
+        mixer.snap(&params);
+        let game = constant(0.2, BLOCK_FRAMES);
+        let music = constant(0.3, BLOCK_FRAMES);
+        let zero = constant(0.0, BLOCK_FRAMES);
+        let (hp, stream, _) = run(&mut mixer, &params, [&game, &zero, &music, &zero], &zero);
+        // You hear both; the stream hears the game and not the music.
+        assert!(rms(&hp[LOOK..]) > 0.5, "headphones rms {}", rms(&hp[LOOK..]));
+        assert!((rms(&stream) - 0.2).abs() < 0.01, "stream rms {}", rms(&stream));
+    }
+
+    #[test]
+    fn stream_levels_are_separate_from_what_you_hear() {
+        let mut mixer = Mixer::new();
+        let mut params = silence_params();
+        params.channels[0].volume = 0.25;
+        params.stream_channels = [1.0, 0.0, 0.0, 0.0];
+        params.stream_master = 0.5;
+        mixer.snap(&params);
+        let game = constant(0.4, BLOCK_FRAMES);
+        let zero = constant(0.0, BLOCK_FRAMES);
+        let (hp, stream, _) = run(&mut mixer, &params, [&game, &zero, &zero, &zero], &zero);
+        // 0.4 x 0.25 x 1.25 makeup in the headphones; 0.4 x 1.0 x 0.5 on stream.
+        assert!((rms(&hp[LOOK..]) - 0.125).abs() < 0.01, "headphones rms {}", rms(&hp[LOOK..]));
+        assert!((rms(&stream) - 0.2).abs() < 0.01, "stream rms {}", rms(&stream));
+        // Mute takes a channel off both.
+        params.channels[0].muted = true;
+        mixer.snap(&params);
+        let (_, stream, _) = run(&mut mixer, &params, [&game, &zero, &zero, &zero], &zero);
+        assert!(rms(&stream) < 0.001, "muted stream rms {}", rms(&stream));
+    }
+
+    #[test]
+    fn the_microphone_goes_on_stream_only_when_chosen() {
+        let frames = BLOCK_FRAMES * 4;
+        let mut voice = vec![0.0; frames * 2];
+        for frame in 0..frames {
+            let t = frame as f32 / SAMPLE_RATE;
+            let tone = (2.0 * std::f32::consts::PI * 300.0 * t).sin() * 0.1;
+            voice[frame * 2] = tone;
+            voice[frame * 2 + 1] = tone;
+        }
+        let zero = vec![0.0; frames * 2];
+
+        let mut mixer = Mixer::new();
+        let mut params = silence_params();
+        params.stream_channels = [0.0; 4];
+        params.stream_mic = 1.0;
+        mixer.snap(&params);
+        let (_, stream, mic_out) = run(&mut mixer, &params, [&zero, &zero, &zero, &zero], &voice);
+        let half = stream.len() / 2;
+        let (on, sent) = (rms(&stream[half..]), rms(&mic_out[half..]));
+        assert!(sent > 0.01, "mic out rms {sent}");
+        assert!((on - sent).abs() < sent * 0.1, "stream {on} vs mic {sent}");
+
+        let mut mixer = Mixer::new();
+        params.stream_mic = 0.0;
+        mixer.snap(&params);
+        let (_, stream, _) = run(&mut mixer, &params, [&zero, &zero, &zero, &zero], &voice);
+        assert!(rms(&stream[half..]) < 0.0001, "mic leaked onto the stream");
     }
 
     #[test]

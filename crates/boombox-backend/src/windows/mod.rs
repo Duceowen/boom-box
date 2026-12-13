@@ -56,6 +56,7 @@ struct Shared {
     playback_id: Mutex<String>,
     comms_playback_id: Mutex<String>,
     sidetone_output: Mutex<String>,
+    stream_device: Mutex<String>,
     comms_capture_id: Mutex<String>,
     saved_console: Mutex<String>,
     saved_multimedia: Mutex<String>,
@@ -132,6 +133,7 @@ impl Session {
             playback_id: Mutex::new(config.output_device.clone()),
             comms_playback_id: Mutex::new(String::new()),
             sidetone_output: Mutex::new(String::new()),
+            stream_device: Mutex::new(if config.stream_mix { config.stream.windows_device.clone() } else { String::new() }),
             comms_capture_id: Mutex::new(config.input_device.clone()),
             saved_console: Mutex::new(config.saved_console.clone()),
             saved_multimedia: Mutex::new(config.saved_multimedia.clone()),
@@ -383,6 +385,7 @@ impl Session {
         store_if(&self.shared.playback_id, &options.playback_id);
         store_if(&self.shared.comms_playback_id, &options.comms_playback_id);
         store_if(&self.shared.sidetone_output, &options.sidetone_output);
+        store_if(&self.shared.stream_device, &options.stream_device);
         store_if(&self.shared.comms_capture_id, &options.comms_capture_id);
         // Empty means "not known yet". Do not wipe a value the engine just sampled.
         store_nonempty(&self.shared.saved_console, &options.saved_console);
@@ -668,6 +671,7 @@ struct ControlState {
     channel_outputs: [String; 4],
     playback_id: String,
     sidetone_output: String,
+    stream_device: String,
     park_device: String,
     available_outputs: HashSet<String>,
     mic_cable_available: bool,
@@ -705,6 +709,7 @@ impl ControlState {
                 .unwrap_or_else(|_| std::array::from_fn(|_| String::new())),
             playback_id: lock_string(&shared.playback_id),
             sidetone_output: lock_string(&shared.sidetone_output),
+            stream_device: lock_string(&shared.stream_device),
             park_device: lock_string(&shared.park_device),
             available_outputs: outputs.into_iter().map(|device| device.name).collect(),
             mic_cable_available,
@@ -841,6 +846,7 @@ fn engine(
     let mut target_status = String::new();
     let mut render_write_err = String::new();
     let mut extras: HashMap<String, Option<RenderOutput>> = HashMap::new();
+    let mut stream_out = StreamOutput::default();
     let mut failed_outputs: HashSet<String> = HashSet::new();
     let mut metrics_last = Instant::now();
     let mut m_pad_pre_min = u32::MAX;
@@ -1464,7 +1470,20 @@ fn engine(
         for (index, level) in side_spectrum.levels().iter().enumerate() {
             shared.sidetone_spectrum[index].store(store_f32(*level), Ordering::Relaxed);
         }
-        let _ = &buffers.stream;
+        // The stream mix goes only to a device picked for it, never to the
+        // headphones, the microphone cable or the silent "Move apps to" device.
+        let stream_id = control.stream_device.as_str();
+        let stream_ok = control.dsp.stream_mix
+            && !stream_id.is_empty()
+            && stream_id != playback.as_str()
+            && stream_id != control.mic_cable
+            && stream_id != control.park_device
+            && control.available_outputs.contains(stream_id);
+        stream_out.write(
+            if stream_ok { stream_id } else { "" },
+            &buffers.stream,
+            &mut buffers.channel_bytes,
+        );
         write_channel_outputs(
             &mut extras,
             channel_outputs,
@@ -2977,6 +2996,69 @@ fn write_extra(
         if output.render.write_to_device(bytes, None).is_err() {
             log::warn!("could not write sidetone to {id}");
             *slot = None;
+        }
+    }
+}
+
+/// The stream mix's own output. It runs for hours against another device's
+/// clock, so a block is skipped when the device has no room instead of
+/// failing, and a device that failed is retried every few seconds.
+#[derive(Default)]
+struct StreamOutput {
+    id: String,
+    output: Option<RenderOutput>,
+    retry_at: Option<Instant>,
+    skipped: u64,
+}
+
+impl StreamOutput {
+    fn write(&mut self, id: &str, samples: &[f32], bytes: &mut Vec<u8>) {
+        if id != self.id {
+            if !self.id.is_empty() {
+                log::info!("stopped the stream mix output {}", self.id);
+            }
+            self.id = id.to_string();
+            self.output = None;
+            self.retry_at = None;
+            self.skipped = 0;
+        }
+        if self.id.is_empty() {
+            return;
+        }
+        if self.output.is_none() {
+            if self.retry_at.is_some_and(|at| Instant::now() < at) {
+                return;
+            }
+            // A larger buffer than the headphones', to ride out the two clocks.
+            match open_render_with(&self.id, 400_000) {
+                Ok(output) => {
+                    log::info!("playing the stream mix to {}", self.id);
+                    self.output = Some(output);
+                    self.retry_at = None;
+                }
+                Err(err) => {
+                    log::warn!("could not open the stream mix output {}: {err}", self.id);
+                    self.retry_at = Some(Instant::now() + Duration::from_secs(5));
+                    return;
+                }
+            }
+        }
+        let Some(output) = self.output.as_mut() else { return };
+        let frames = (samples.len() / 2) as u32;
+        let space = output.client.get_available_space_in_frames().unwrap_or(0);
+        if space < frames {
+            // The device is behind: drop this block rather than block the mix.
+            self.skipped += 1;
+            if self.skipped % 500 == 1 {
+                log::debug!("stream mix output full, skipped {} blocks", self.skipped);
+            }
+            return;
+        }
+        f32_bytes_into(samples, bytes);
+        if output.render.write_to_device(bytes, None).is_err() {
+            log::warn!("could not write the stream mix to {}; retrying in 5 s", self.id);
+            self.output = None;
+            self.retry_at = Some(Instant::now() + Duration::from_secs(5));
         }
     }
 }

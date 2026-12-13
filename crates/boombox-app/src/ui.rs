@@ -147,6 +147,7 @@ impl BoomBoxApp {
                 // Mix sidetone into the headphone bus. Opening A50 Voice separately
                 // failed and could steal the device Discord needs for PTT sounds.
                 sidetone_output: String::new(),
+                stream_device: if self.config.stream_mix { self.config.stream.windows_device.clone() } else { String::new() },
                 comms_capture_id: self.config.input_device.clone(),
                 saved_console: self.config.saved_console.clone(),
                 saved_multimedia: self.config.saved_multimedia.clone(),
@@ -284,7 +285,7 @@ impl eframe::App for BoomBoxApp {
         ctx.request_repaint_after(Duration::from_millis(33));
 
         egui::SidePanel::left("nav")
-            .exact_width(48.0)
+            .exact_width(RAIL_WIDTH)
             .resizable(false)
             .frame(Frame::new().fill(colors.bg).inner_margin(egui::Margin::symmetric(0, 12)))
             .show(ctx, |ui| { self.left_rail(ui, &colors); });
@@ -310,9 +311,9 @@ impl BoomBoxApp {
     fn left_rail(&mut self, ui: &mut Ui, colors: &Colors) {
         ui.vertical_centered(|ui| {
             ui.add_space(8.0);
-            let (logo_rect, logo_resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-            ui.painter().circle_stroke(logo_rect.center(), 10.0, Stroke::new(1.5_f32, colors.text));
-            ui.painter().text(logo_rect.center(), egui::Align2::CENTER_CENTER, "K", egui::FontId::proportional(12.0), colors.text);
+            let (logo_rect, logo_resp) = ui.allocate_exact_size(Vec2::new(RAIL_WIDTH, 30.0), Sense::click());
+            draw_boombox_mark(ui.painter(), logo_rect.center(), colors.text, colors.accent);
+            let logo_resp = logo_resp.on_hover_text("Boom-Box");
             if logo_resp.clicked() {
                 self.nav = NavPage::Mixer;
                 self.tab = 0;
@@ -324,21 +325,41 @@ impl BoomBoxApp {
                     self.egg_until = Some(Instant::now() + Duration::from_secs(10));
                 }
             }
-            ui.add_space(22.0);
-            let navs = [(NavPage::Mixer, 0usize), (NavPage::Eq, 1), (NavPage::Routing, 2), (NavPage::Settings, 3), (NavPage::Diagnostics, 4)];
-            for (page, kind) in navs {
+            ui.add_space(18.0);
+            // Icon with its name underneath, and a longer description on hover.
+            let navs = [
+                (NavPage::Mixer, 0usize, "nav.mixer"),
+                (NavPage::Eq, 1, "nav.eq"),
+                (NavPage::Routing, 2, "nav.routing"),
+                (NavPage::Settings, 3, "nav.settings"),
+                (NavPage::Diagnostics, 4, "nav.diagnostics"),
+            ];
+            for (page, kind, key) in navs {
                 let selected = self.nav == page;
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(48.0, 40.0), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(RAIL_WIDTH, 52.0), Sense::click());
+                if resp.hovered() && !selected {
+                    ui.painter().rect_filled(rect.shrink2(Vec2::new(6.0, 2.0)), CornerRadius::same(6), Color32::from_rgba_unmultiplied(255,255,255,8));
+                }
                 if selected {
-                    ui.painter().rect_filled(Rect::from_min_max(rect.left_top(), Pos2::new(rect.left() + 2.0, rect.bottom())), CornerRadius::ZERO, colors.accent);
+                    ui.painter().rect_filled(rect.shrink2(Vec2::new(6.0, 2.0)), CornerRadius::same(6), colors.accent.gamma_multiply(0.14));
+                    ui.painter().rect_filled(Rect::from_min_max(rect.left_top(), Pos2::new(rect.left() + 3.0, rect.bottom())), CornerRadius::ZERO, colors.accent);
                 }
                 let c = if selected { colors.text } else { colors.text_muted };
-                draw_nav_icon(ui.painter(), rect.center(), kind, c);
-                if resp.hovered() && !selected {
-                    ui.painter().rect_filled(rect.shrink2(Vec2::new(6.0,4.0)), CornerRadius::same(6), Color32::from_rgba_unmultiplied(255,255,255,8));
+                draw_nav_icon(ui.painter(), Pos2::new(rect.center().x, rect.top() + 18.0), kind, c);
+                // Shrink a long translated name (Einstellungen, Diagnostiikka)
+                // to fit the rail rather than spill past it.
+                let name = self.t(key);
+                let room = RAIL_WIDTH - 8.0;
+                let mut galley = ui.painter().layout_no_wrap(name.clone(), egui::FontId::proportional(11.0), c);
+                if galley.size().x > room {
+                    let size = (11.0 * room / galley.size().x).max(8.0);
+                    galley = ui.painter().layout_no_wrap(name, egui::FontId::proportional(size), c);
                 }
+                let at = Pos2::new(rect.center().x - galley.size().x / 2.0, rect.bottom() - 12.0 - galley.size().y / 2.0);
+                ui.painter().galley(at, galley, c);
+                let resp = resp.on_hover_text(self.t(&format!("{key}.hint")));
                 if resp.clicked() { self.nav = page; }
-                ui.add_space(6.0);
+                ui.add_space(4.0);
             }
         });
     }
@@ -368,7 +389,7 @@ impl BoomBoxApp {
                     self.config.stream_mix = streamer;
                     self.push();
                 }
-                ui.label(RichText::new("Streamer Mode").size(12.0).color(colors.text_muted));
+                ui.label(RichText::new(self.t("stream.mode")).size(12.0).color(colors.text_muted)).on_hover_text(self.t("stream.mode.hint"));
                 ui.add_space(8.0);
                 let status = if self.boot_rx.is_some() { self.t("status.connecting") } else if self.session.is_some() { self.t("status.running") } else { self.t("status.offline") };
                 let dot_color = if self.session.is_some() { colors.ok } else { colors.warning };
@@ -564,12 +585,14 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                 let mut vol = self.config.master_volume;
                 let max = if self.config.allow_volume_over_100 { 1.5 } else { 1.0 };
                 let changed = if self.config.stream_mix {
-                    let mut stream = vol;
-                    ui.vertical_centered(|ui| { dual_fader(ui, colors, accent, &mut vol, &mut stream, self.levels[5], max) })
+                    let mut stream = self.config.stream.master;
+                    let changed = ui.vertical_centered(|ui| { dual_fader(ui, colors, accent, &mut vol, &mut stream, true, self.levels[5], max) }).inner;
+                    fader_legend(ui, colors, &self.t("stream.you"), &self.t("stream.stream"));
+                    if changed { self.config.stream.master = stream; }
+                    changed
                 } else {
-                    ui.vertical_centered(|ui| { single_fader(ui, colors, accent, &mut vol, self.levels[5], max) })
+                    ui.vertical_centered(|ui| { single_fader(ui, colors, accent, &mut vol, self.levels[5], max) }).inner
                 };
-                let changed = if self.config.stream_mix { changed.inner } else { changed.inner };
                 if changed { self.config.master_volume = vol; self.push(); }
                 ui.add_space(10.0);
                 ui.vertical_centered(|ui| {
@@ -607,7 +630,12 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                 let mut vol = self.config.mic.volume;
                 let max = if self.config.allow_volume_over_100 { 1.5 } else { 1.0 };
                 let changed = if self.config.stream_mix {
-                    let mut sv = vol; ui.vertical_centered(|ui| { dual_fader(ui, colors, accent, &mut vol, &mut sv, self.levels[4], max) }).inner
+                    let mut sv = self.config.stream.mic_volume;
+                    let on = self.config.stream.mic;
+                    let changed = ui.vertical_centered(|ui| { dual_fader(ui, colors, accent, &mut vol, &mut sv, on, self.levels[4], max) }).inner;
+                    fader_legend(ui, colors, &self.t("stream.call"), &self.t("stream.stream"));
+                    if changed { self.config.stream.mic_volume = sv; }
+                    changed
                 } else {
                     ui.vertical_centered(|ui| { single_fader(ui, colors, accent, &mut vol, self.levels[4], max) }).inner
                 };
@@ -648,7 +676,12 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                 let mut vol = self.config.channels[index].volume;
                 let max = if self.config.allow_volume_over_100 { 1.5 } else { 1.0 };
                 let changed = if self.config.stream_mix {
-                    let mut sv = vol; ui.vertical_centered(|ui| { dual_fader(ui, colors, accent, &mut vol, &mut sv, self.levels[index], max) }).inner
+                    let mut sv = self.config.stream.volumes[index];
+                    let on = self.config.stream.channels[index];
+                    let changed = ui.vertical_centered(|ui| { dual_fader(ui, colors, accent, &mut vol, &mut sv, on, self.levels[index], max) }).inner;
+                    fader_legend(ui, colors, &self.t("stream.you"), &self.t("stream.stream"));
+                    if changed { self.config.stream.volumes[index] = sv; }
+                    changed
                 } else {
                     ui.vertical_centered(|ui| { single_fader(ui, colors, accent, &mut vol, self.levels[index], max) }).inner
                 };
@@ -717,8 +750,7 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
     }
 
     fn eq_page(&mut self, ui: &mut Ui, colors: &Colors) {
-        ui.label(RichText::new("EQ").size(20.0).strong().color(colors.text));
-        ui.add_space(8.0);
+        page_header(ui, colors, &self.t("nav.eq.title"), &self.t("nav.eq.hint"));
         ui.horizontal(|ui| {
             for (label, ch) in [("MIC", None), ("GAME", Some(0)), ("CHAT", Some(1)), ("MEDIA", Some(2)), ("AUX", Some(3))] {
                 if ui.selectable_label(self.eq.map(|e| e.channel) == Some(ch), label).clicked() { self.eq = Some(EqEdit { channel: ch }); self.band = 0; }
@@ -838,8 +870,7 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
     }
 
     fn routing_page(&mut self, ui: &mut Ui, colors: &Colors) {
-        ui.label(RichText::new("Routing").size(20.0).strong().color(colors.text));
-        ui.add_space(8.0);
+        page_header(ui, colors, &self.t("nav.routing.title"), &self.t("nav.routing.hint"));
         self.apps_tray(ui, colors);
         ui.add_space(8.0);
         for i in 0..4 { self.channel_routing_row(ui, colors, i); ui.add_space(6.0); }
@@ -857,7 +888,7 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
 
     fn diagnostics_page(&mut self, ui: &mut Ui, colors: &Colors) {
         egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.label(RichText::new("Audio Diagnostics").size(20.0).strong().color(colors.text));
+            page_header(ui, colors, &self.t("nav.diagnostics.title"), &self.t("nav.diagnostics.hint"));
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Meter floor").size(12.0).color(colors.text_muted));
                 for floor in [-90.0_f32, -60.0, -40.0, -30.0] {
@@ -908,9 +939,12 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
 
     fn settings_page(&mut self, ui: &mut Ui, colors: &Colors) {
         egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui, |ui| {
-            ui.label(RichText::new(self.t("section.settings")).size(20.0).strong().color(colors.text));
-            ui.add_space(8.0);
+            page_header(ui, colors, &self.t("section.settings"), &self.t("nav.settings.hint"));
             self.options_panel(ui, colors);
+            ui.add_space(10.0);
+            ui.label(RichText::new(self.t("stream.title")).size(18.0).strong().color(colors.text));
+            ui.add_space(6.0);
+            self.stream_panel(ui, colors);
             ui.add_space(10.0);
             ui.label(RichText::new(self.t("hp.title")).size(18.0).strong().color(colors.text));
             ui.add_space(6.0);
@@ -920,6 +954,57 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
             ui.add_space(6.0);
             self.mic_panel(ui, colors);
         });
+    }
+
+    /// Streamer Mode: a second mix for OBS and friends, with its own levels
+    /// and only the sources the person puts on it.
+    fn stream_panel(&mut self, ui: &mut Ui, colors: &Colors) {
+        Frame::new().fill(colors.bg_elevated).corner_radius(CornerRadius::same(12)).inner_margin(10.0).show(ui, |ui| {
+            ui.label(RichText::new(self.t("stream.hint")).size(12.5).color(colors.text_muted));
+            ui.add_space(4.0);
+            let mut on = self.config.stream_mix;
+            if ui.checkbox(&mut on, self.t("stream.on")).changed() { self.config.stream_mix = on; self.push(); }
+            ui.add_enabled_ui(self.config.stream_mix, |ui| {
+                ui.add_space(4.0);
+                ui.label(RichText::new(self.t("stream.sources")).size(13.0).strong().color(colors.text));
+                ui.horizontal_wrapped(|ui| {
+                    let mut mic = self.config.stream.mic;
+                    if ui.checkbox(&mut mic, self.t("section.mic")).changed() { self.config.stream.mic = mic; self.push(); }
+                    for (index, key) in ["channel.game", "channel.chat", "channel.media", "channel.aux"].iter().enumerate() {
+                        let mut send = self.config.stream.channels[index];
+                        if ui.checkbox(&mut send, self.t(key)).changed() { self.config.stream.channels[index] = send; self.push(); }
+                    }
+                });
+                ui.label(RichText::new(self.t("stream.sources.hint")).size(11.5).color(colors.text_muted));
+                ui.add_space(4.0);
+                #[cfg(windows)]
+                self.stream_device_combo(ui, colors);
+                let mut apply = self.config.apply_balance_to_stream;
+                if ui.checkbox(&mut apply, self.t("stream.balance")).changed() { self.config.apply_balance_to_stream = apply; self.push(); }
+            });
+        });
+    }
+
+    /// Where the stream mix is played. Not the headphones, the microphone
+    /// cable or the "Move apps to" device: each would mix it into something
+    /// else.
+    #[cfg(windows)]
+    fn stream_device_combo(&mut self, ui: &mut Ui, colors: &Colors) {
+        let taken = [self.config.output_device.clone(), self.config.windows_mic_cable.clone(), self.config.windows_park_device.clone()];
+        let devices: Vec<_> = self.snap.outputs.iter().filter(|d| !taken.iter().any(|t| !t.is_empty() && *t == d.name)).cloned().collect();
+        let current = self.config.stream.windows_device.clone();
+        let none = self.t("stream.device.none");
+        let shown = devices.iter().find(|d| d.name == current).map(|d| d.description.clone()).unwrap_or_else(|| none.clone());
+        let mut choice = current.clone();
+        ui.horizontal(|ui| {
+            ui.label(self.t("stream.device"));
+            egui::ComboBox::from_id_salt("stream-device").selected_text(shown).show_ui(ui, |ui| {
+                ui.selectable_value(&mut choice, String::new(), none.clone());
+                for d in &devices { ui.selectable_value(&mut choice, d.name.clone(), d.description.clone()); }
+            });
+        });
+        ui.label(RichText::new(self.t("stream.device.hint")).size(11.5).color(colors.text_muted));
+        if choice != current { self.config.stream.windows_device = choice; self.push(); }
     }
 
     /// What you hear: headset correction, bass, crossfeed. Headphones only;
@@ -1174,8 +1259,6 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
             ui.horizontal(|ui| { ui.label(self.t("output")); self.device_combo(ui, true); });
             ui.label(RichText::new(self.t("sink.hint")).size(13.0).color(colors.text_muted));
             self.sink_combo(ui, "silent-sink");
-            let mut stream = self.config.stream_mix; if ui.checkbox(&mut stream, self.t("stream.on")).changed() { self.config.stream_mix = stream; self.push(); }
-            let mut apply = self.config.apply_balance_to_stream; if ui.checkbox(&mut apply, self.t("stream.balance")).changed() { self.config.apply_balance_to_stream = apply; self.push(); }
             let mut route = self.config.route_unassigned_to_game; if ui.checkbox(&mut route, self.t("route.unassigned")).changed() { self.config.route_unassigned_to_game = route; self.push(); }
             let mut allow_over = self.config.allow_volume_over_100; if ui.checkbox(&mut allow_over, self.t("volume.over100")).changed() { self.config.allow_volume_over_100 = allow_over; if !allow_over { self.config.master_volume = self.config.master_volume.min(1.0); self.config.mic.volume = self.config.mic.volume.min(1.0); for c in &mut self.config.channels { c.volume = c.volume.min(1.0); } } self.push(); }
             let mut login = self.config.start_on_login; if ui.checkbox(&mut login, self.t("login")).changed() { match boombox_backend::set_start_on_login(login) { Ok(()) => { self.config.start_on_login = login; self.push(); } Err(err) => self.error = Some(err), } }
@@ -1545,6 +1628,33 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
     }
 }
 
+/// A page title with one plain line under it saying what the page is for.
+fn page_header(ui: &mut Ui, colors: &Colors, title: &str, about: &str) {
+    ui.label(RichText::new(title).size(20.0).strong().color(colors.text));
+    ui.label(RichText::new(about).size(12.5).color(colors.text_muted));
+    ui.add_space(10.0);
+}
+
+/// Wide enough for the longest page name under its icon.
+const RAIL_WIDTH: f32 = 76.0;
+
+/// The app's mark: a small boom box, two speakers and a handle.
+fn draw_boombox_mark(p: &egui::Painter, c: Pos2, color: Color32, accent: Color32) {
+    let body = Rect::from_center_size(Pos2::new(c.x, c.y + 2.0), Vec2::new(30.0, 17.0));
+    let s = Stroke::new(1.5_f32, color);
+    p.rect_stroke(body, CornerRadius::same(3), s, egui::StrokeKind::Middle);
+    // Handle.
+    p.line_segment([Pos2::new(body.left() + 7.0, body.top()), Pos2::new(body.left() + 9.0, body.top() - 5.0)], s);
+    p.line_segment([Pos2::new(body.left() + 9.0, body.top() - 5.0), Pos2::new(body.right() - 9.0, body.top() - 5.0)], s);
+    p.line_segment([Pos2::new(body.right() - 9.0, body.top() - 5.0), Pos2::new(body.right() - 7.0, body.top())], s);
+    // Speakers.
+    for dx in [-8.0_f32, 8.0] {
+        let center = Pos2::new(c.x + dx, body.center().y);
+        p.circle_stroke(center, 5.0, s);
+        p.circle_filled(center, 1.8, accent);
+    }
+}
+
 fn draw_nav_icon(p: &egui::Painter, c: Pos2, kind: usize, color: Color32) {
     let s = Stroke::new(1.5_f32, color);
     match kind {
@@ -1623,7 +1733,10 @@ fn single_fader(ui: &mut Ui, colors: &Colors, accent: Color32, value: &mut f32, 
     changed
 }
 
-fn dual_fader(ui: &mut Ui, colors: &Colors, accent: Color32, personal: &mut f32, stream: &mut f32, level: f32, max: f32) -> bool {
+/// Two faders side by side: left is what you hear, right is the stream
+/// level. When `stream_on` is false the right fader is drawn faded; it can
+/// still be set, so the level is ready when the source is put on stream.
+fn dual_fader(ui: &mut Ui, colors: &Colors, accent: Color32, personal: &mut f32, stream: &mut f32, stream_on: bool, level: f32, max: f32) -> bool {
     let desired = Vec2::new(ui.available_width().max(70.0), 220.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click_and_drag());
     let meter_w = 6.0;
@@ -1641,7 +1754,8 @@ fn dual_fader(ui: &mut Ui, colors: &Colors, accent: Color32, personal: &mut f32,
     let meter_color = if lvl > 0.92 { colors.danger } else if lvl > 0.75 { colors.warning } else { colors.ok };
     ui.painter().rect_filled(lit, CornerRadius::same(2), meter_color);
     let vals = [*personal, *stream];
-    let cols = [accent, accent.gamma_multiply(0.6)];
+    let stream_col = if stream_on { colors.ok } else { colors.text_muted.gamma_multiply(0.5) };
+    let cols = [accent, stream_col];
     let tracks = [track1, track2];
     for i in 0..2 {
         let t = (vals[i] / max).clamp(0.0, 1.0);
@@ -1662,6 +1776,15 @@ fn dual_fader(ui: &mut Ui, colors: &Colors, accent: Color32, personal: &mut f32,
         }
     }
     changed
+}
+
+/// Names the two faders of a `dual_fader`, in their colours, under them.
+fn fader_legend(ui: &mut Ui, colors: &Colors, left: &str, right: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(RichText::new(left).size(10.5).color(colors.text_muted));
+        ui.label(RichText::new(right).size(10.5).color(colors.ok));
+    });
 }
 
 /// "elitedangerous64.exe" from a name, a path, or a name with no extension.
