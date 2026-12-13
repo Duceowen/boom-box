@@ -9,7 +9,6 @@ members = [
     "crates/boombox-engine",
     "crates/boombox-backend",
     "crates/boombox-app",
-    "crates/command-center",
     "crates/boombox-vdev",
 ]
 

@@ -9,7 +9,6 @@ $defaultDir = Join-Path $env:LOCALAPPDATA 'Programs\Boom-Box'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $existingRun = Get-ItemProperty -Path $runKey -ErrorAction SilentlyContinue
 $hadStartup = [bool]($existingRun -and $existingRun.'Boom-Box')
-$hadCcStartup = [bool]($existingRun -and $existingRun.'Boom-BoxCommandCenter')
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Install Boom-Box'
@@ -56,13 +55,6 @@ $launch.Checked = $true
 $launch.Location = New-Object System.Drawing.Point(20, 150)
 $launch.AutoSize = $true
 $form.Controls.Add($launch)
-
-$ccStartup = New-Object System.Windows.Forms.CheckBox
-$ccStartup.Text = 'Start Command Center with Windows'
-$ccStartup.Checked = $hadCcStartup
-$ccStartup.Location = New-Object System.Drawing.Point(20, 180)
-$ccStartup.AutoSize = $true
-$form.Controls.Add($ccStartup)
 
 $status = New-Object System.Windows.Forms.Label
 $status.Text = ''
@@ -116,7 +108,7 @@ $install.Add_Click({
         $exe = Get-Boom-BoxExe -Root $source
         if (-not $exe) { throw 'Boom-Box executable was not found in this installer folder.' }
 
-        $running = Get-Process -Name 'boom-box', 'boom-box-command-center' -ErrorAction SilentlyContinue |
+        $running = Get-Process -Name 'boom-box' -ErrorAction SilentlyContinue |
             Where-Object { $_.Path -and $_.Path.StartsWith($targetDir, [StringComparison]::OrdinalIgnoreCase) }
         if ($running) {
             throw 'Boom-Box is running. Quit it first: right-click its tray icon and choose Quit Boom-Box, then click Install again.'
@@ -139,16 +131,21 @@ $install.Add_Click({
         $icon = Join-Path $targetDir 'boombox.ico'
         New-Shortcut -Path (Join-Path $startMenu 'Boom-Box.lnk') -Target $installedExe -Arguments '' -Icon $icon
         New-Shortcut -Path (Join-Path $startMenu 'Uninstall Boom-Box.lnk') -Target 'powershell.exe' -Arguments "-NoProfile -ExecutionPolicy Bypass -File `"$targetDir\uninstall-boombox.ps1`"" -Icon ''
-        $commandCenter = Join-Path $targetDir 'boom-box-command-center.exe'
-        if (Test-Path -LiteralPath $commandCenter) {
-            New-Shortcut -Path (Join-Path $startMenu 'Boom-Box Command Center.lnk') -Target $commandCenter -Arguments '' -Icon $icon
+        # Command Center is no longer part of Boom-Box: clear what an older
+        # version installed.
+        $desktopDir = [Environment]::GetFolderPath('Desktop')
+        foreach ($old in @(
+            (Join-Path $targetDir 'boom-box-command-center.exe'),
+            (Join-Path $targetDir 'COMMAND-CENTER.md'),
+            (Join-Path $targetDir 'Start Command Center.cmd'),
+            (Join-Path $startMenu 'Boom-Box Command Center.lnk'),
+            (Join-Path $desktopDir 'Boom-Box Command Center.lnk'))) {
+            Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
         }
+        Remove-ItemProperty -Path $runKey -Name 'Boom-BoxCommandCenter' -ErrorAction SilentlyContinue
 
         if ($desktop.Checked) {
-            New-Shortcut -Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Boom-Box.lnk') -Target $installedExe -Arguments '' -Icon $icon
-            if (Test-Path -LiteralPath $commandCenter) {
-                New-Shortcut -Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Boom-Box Command Center.lnk') -Target $commandCenter -Arguments '' -Icon $icon
-            }
+            New-Shortcut -Path (Join-Path $desktopDir 'Boom-Box.lnk') -Target $installedExe -Arguments '' -Icon $icon
         }
 
         if ($startup.Checked) {
@@ -157,11 +154,6 @@ $install.Add_Click({
             New-ItemProperty -Path $runKey -Name 'Boom-Box' -Value "`"$installedExe`" --background" -PropertyType String -Force | Out-Null
         } else {
             Remove-ItemProperty -Path $runKey -Name 'Boom-Box' -ErrorAction SilentlyContinue
-        }
-        if ($ccStartup.Checked -and (Test-Path -LiteralPath $commandCenter)) {
-            New-ItemProperty -Path $runKey -Name 'Boom-BoxCommandCenter' -Value "`"$commandCenter`"" -PropertyType String -Force | Out-Null
-        } else {
-            Remove-ItemProperty -Path $runKey -Name 'Boom-BoxCommandCenter' -ErrorAction SilentlyContinue
         }
 
         if ($launch.Checked) { Start-Process -FilePath $installedExe }

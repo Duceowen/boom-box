@@ -560,17 +560,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "command-center"
-version = "0.6.1"
-dependencies = [
- "eframe",
- "egui",
- "serde",
- "serde_json",
- "windows 0.61.3",
-]
-
-[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

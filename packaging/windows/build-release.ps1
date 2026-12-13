@@ -2,7 +2,6 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$Exe,
-    [string]$CommandCenterExe = '',
     [string]$OutDir = ''
 )
 
@@ -39,13 +38,8 @@ $copies = @(
     @{ From = (Join-Path $PSScriptRoot 'TESTING.md'); To = 'TESTING.md' },
     @{ From = (Join-Path $PSScriptRoot 'install-boombox.ps1'); To = 'install-boombox.ps1' },
     @{ From = (Join-Path $PSScriptRoot 'uninstall-boombox.ps1'); To = 'uninstall-boombox.ps1' },
-    @{ From = (Join-Path $PSScriptRoot 'Install Boom-Box.cmd'); To = 'Install Boom-Box.cmd' },
-    @{ From = (Join-Path $root 'COMMAND-CENTER.md'); To = 'COMMAND-CENTER.md' },
-    @{ From = (Join-Path $PSScriptRoot 'Start Command Center.cmd'); To = 'Start Command Center.cmd' }
+    @{ From = (Join-Path $PSScriptRoot 'Install Boom-Box.cmd'); To = 'Install Boom-Box.cmd' }
 )
-if ($CommandCenterExe -and (Test-Path -LiteralPath $CommandCenterExe)) {
-    $copies += @{ From = $CommandCenterExe; To = 'boom-box-command-center.exe' }
-}
 
 $runtime = Join-Path $PSScriptRoot 'runtime'
 Get-ChildItem -LiteralPath $runtime -File -ErrorAction SilentlyContinue | ForEach-Object {
