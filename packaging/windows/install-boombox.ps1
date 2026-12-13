@@ -163,7 +163,9 @@ $install.Add_Click({
             Remove-ItemProperty -Path $runKey -Name 'Boom-Box' -ErrorAction SilentlyContinue
         }
 
-        if ($launch.Checked) { Start-Process -FilePath $installedExe }
+        # Start it from its own folder, so the extracted download is not kept
+        # in use (and undeletable) while Boom-Box runs.
+        if ($launch.Checked) { Start-Process -FilePath $installedExe -WorkingDirectory $targetDir }
         $status.Text = "Installed to $targetDir"
         $install.Enabled = $false
     } catch {
