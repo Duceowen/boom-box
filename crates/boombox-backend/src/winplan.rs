@@ -479,6 +479,23 @@ pub fn process_tree_members(root: u32, parents: &HashMap<u32, u32>) -> Vec<u32> 
     members
 }
 
+/// The processes moved together for an app captured at `root`: the app and
+/// its children, never `own_pid` (Boom-Box) or anything that started it.
+pub fn park_members(root: u32, parents: &HashMap<u32, u32>, own_pid: u32) -> Vec<u32> {
+    let mut protected = HashSet::new();
+    let mut current = own_pid;
+    while protected.insert(current) {
+        match parents.get(&current).copied() {
+            Some(parent) if parent != 0 => current = parent,
+            _ => break,
+        }
+    }
+    process_tree_members(root, parents)
+        .into_iter()
+        .filter(|pid| !protected.contains(pid))
+        .collect()
+}
+
 pub fn push_pending(pending: &mut VecDeque<f32>, incoming: &[f32], producer: &mut Producer<f32>) {
     pending.extend(
         incoming
@@ -665,6 +682,15 @@ mod tests {
         assert!(wrapped.starts_with(r"\\?\SWD#MMDEVAPI#"));
         assert!(wrapped.contains("{0.0.1.00000000}.{abc}"));
         assert!(wrapped.ends_with(RENDER_INTERFACE_GUID));
+    }
+
+    #[test]
+    fn parking_never_takes_boombox_or_what_started_it() {
+        // explorer 1 -> shell 2 -> boom-box 3; shell 2 -> tool 4 -> helper 5
+        let parents: HashMap<u32, u32> = [(1, 0), (2, 1), (3, 2), (4, 2), (5, 4)].into_iter().collect();
+        assert_eq!(park_members(4, &parents, 3), vec![4, 5]);
+        // Even if an app's group were rooted above Boom-Box, it is left out.
+        assert_eq!(park_members(1, &parents, 3), vec![4, 5]);
     }
 
     #[test]

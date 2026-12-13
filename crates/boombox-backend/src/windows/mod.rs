@@ -34,7 +34,7 @@ use wasapi::{
 
 use crate::model::{load_f32, store_f32};
 use crate::winplan::{
-    cable_capture_for, capture_plan, capture_roots, looks_like_user_cable, process_tree_members, push_pending, same_adapter,
+    cable_capture_for, capture_plan, capture_roots, looks_like_user_cable, park_members, process_tree_members, push_pending, same_adapter,
     CaptureCandidate, ClockBuffer, APP_CUSHION_FRAMES, APP_CUSHION_MAX_FRAMES, APP_CUSHION_MIN_FRAMES,
 };
 use crate::{AudioDevice, Snapshot};
@@ -1905,6 +1905,11 @@ fn control_thread(
     let mut last_devices = Instant::now() - Duration::from_secs(1);
     let mut last_diag = Instant::now() - Duration::from_secs(1);
 
+    // Windows keeps a per-app default device. If Boom-Box itself was ever
+    // moved, it would read that device as "the default" and never see its
+    // own default changes land.
+    let _ = policy::set_process_render_device(std::process::id(), None);
+    let mut last_defaults = Instant::now() - Duration::from_secs(5);
     while running.load(Ordering::Relaxed) {
         let epoch = shared.output_epoch.load(Ordering::Relaxed);
         if epoch != output_epoch || last_devices.elapsed() >= Duration::from_secs(1) {
@@ -1999,7 +2004,10 @@ fn control_thread(
             }
             last_scan = Instant::now();
         }
-        sync_windows_default(&shared, &mut defaults_on);
+        if last_defaults.elapsed() >= Duration::from_secs(1) {
+            sync_windows_default(&shared, &mut defaults_on);
+            last_defaults = Instant::now();
+        }
         while let Ok(retired) = retired_rx.try_recv() {
             retire(retired, &mut known);
         }
@@ -2137,18 +2145,10 @@ fn scan_captures(
             .or_else(|| previous.map(|spec| spec.binary.clone()))
             .unwrap_or_default();
         let capture_enabled = true;
-        let app_root = {
-            let mut cur = pid;
-            let mut seen = std::collections::HashSet::new();
-            while seen.insert(cur) {
-                match parents.get(&cur).copied() {
-                    Some(p) if p != 0 => cur = p,
-                    _ => break,
-                }
-            }
-            cur
-        };
-        let members = process_tree_members(app_root, &parents);
+        // The app and its own child processes only. Climbing to the topmost
+        // ancestor used to take in whatever started the app (a shell,
+        // Explorer, even Boom-Box) and move all of it.
+        let members = park_members(pid, &parents, std::process::id());
         let mut host = previous.map(|spec| spec.host.clone()).unwrap_or_default();
         let muted = apply_host(pid, &members, &mut host, silence, &park);
         // Only play the captured audio when the raw path is actually suppressed.
