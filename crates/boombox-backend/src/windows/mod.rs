@@ -1688,7 +1688,7 @@ fn engine(
             for &s in &buffers.headphones { let a = s.abs(); if a > out_peak { out_peak = a; } }
             if let Some((ch, in_peak)) = active_ch {
                 let ch_vol = control.dsp.channels[ch].volume;
-                let factor = match ch { 0 => game_gain, 1 => chat_gain, _ => 1.0 };
+                let factor = if ch == 1 { chat_gain } else { game_gain };
                 let master = control.dsp.master;
                 log::info!("gain-audit ch={} in_peak={:.4} ch_fader={:.3} chatmix={:.3} master={:.3} final_out_peak={:.4}", ch, in_peak, ch_vol, factor, master, out_peak);
             } else {

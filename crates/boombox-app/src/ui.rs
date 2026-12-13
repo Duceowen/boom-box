@@ -2017,6 +2017,34 @@ fn diag_card(ui: &mut Ui, colors: &Colors, title: &str, accent: Color32, body: i
 /// One level: a name, a bar across the card and a single number. `ghost`
 /// draws a faint bar behind it (a channel's level before its volume).
 fn level_row(ui: &mut Ui, colors: &Colors, label: &str, level: f32, peak: f32, ghost: Option<f32>, color: Color32, floor_db: f32) {
+    // Meter ballistics, in dB: rise in about 60 ms, fall in about 350 ms, and
+    // the peak tick holds for a second, then drops 20 dB a second.
+    let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
+    let id = ui.id().with(("level_row", label));
+    let (mut shown, mut ghost_shown, mut held, mut held_for) =
+        ui.data(|d| d.get_temp::<(f32, f32, f32, f32)>(id)).unwrap_or((-120.0, -120.0, -120.0, 0.0));
+    let ease = |shown: &mut f32, target: f32| {
+        let tau = if target > *shown { 0.06 } else { 0.35 };
+        *shown += (target - *shown) * (1.0 - (-dt / tau).exp());
+    };
+    let to_db = |v: f32| 20.0 * v.max(1.0e-6).log10();
+    ease(&mut shown, to_db(level));
+    ease(&mut ghost_shown, to_db(ghost.unwrap_or(0.0)));
+    let peak_db = to_db(peak).max(shown);
+    if peak_db >= held {
+        held = peak_db;
+        held_for = 0.0;
+    } else {
+        held_for += dt;
+        if held_for > 1.0 {
+            held = (held - 20.0 * dt).max(peak_db);
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(id, (shown, ghost_shown, held, held_for)));
+    let from_db = |db: f32| 10f32.powf(db / 20.0);
+    let level = from_db(shown);
+    let peak = from_db(held);
+    let ghost = ghost.map(|_| from_db(ghost_shown));
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(Vec2::new(110.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.label(RichText::new(label).size(12.5).color(colors.text));

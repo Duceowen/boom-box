@@ -214,6 +214,8 @@ struct MicChain {
     gate: Gate,
     compressor: Compressor,
     pregain: PreGain,
+    /// Brings the finished voice up to call level.
+    level: VoiceLevel,
     /// Keeps the boosted voice from overloading the cleaner on loud words.
     pre_limit: f32,
     eq: StereoEq,
@@ -303,6 +305,62 @@ impl PreGain {
     }
 }
 
+/// Sets the finished voice at a steady call level, the way a call app's
+/// own automatic gain would, so it does not need turning on there.
+///
+/// The cleaned voice left the chain quiet: the lift in front of the models
+/// aims speech peaks near -18 dBFS, and cleaning and the gate take a little
+/// more. This learns how loud the person usually talks (slowly, only while
+/// they talk) and applies one steady gain, so words are not pumped and a
+/// pause does not wind the gain up.
+struct VoiceLevel {
+    env: f32,
+    reference: f32,
+    gain: f32,
+    attack: f32,
+    release: f32,
+    ref_rise: f32,
+    ref_fall: f32,
+    up: f32,
+    down: f32,
+}
+
+impl VoiceLevel {
+    /// Usual speech peaks land near -10.5 dBFS: about -18 dBFS average.
+    const TARGET: f32 = 0.3;
+    /// Below this (-40 dBFS) it is not speech; learn nothing.
+    const SPEECH: f32 = 0.01;
+    const MAX_DB: f32 = 15.0;
+
+    fn new(sample_rate: f32) -> Self {
+        Self {
+            env: 0.0,
+            reference: 0.0,
+            gain: 1.0,
+            attack: smooth_coeff(0.005, sample_rate),
+            release: smooth_coeff(0.150, sample_rate),
+            ref_rise: smooth_coeff(0.400, sample_rate),
+            ref_fall: smooth_coeff(20.0, sample_rate),
+            up: smooth_coeff(3.0, sample_rate),
+            down: smooth_coeff(0.300, sample_rate),
+        }
+    }
+
+    fn gain_for(&mut self, sample: f32) -> f32 {
+        let level = if sample.is_finite() { sample.abs() } else { 0.0 };
+        let coeff = if level > self.env { self.attack } else { self.release };
+        self.env += (level - self.env) * coeff;
+        if self.env > Self::SPEECH {
+            let coeff = if self.env > self.reference { self.ref_rise } else { self.ref_fall };
+            self.reference += (self.env - self.reference) * coeff;
+            let desired = (Self::TARGET / self.reference.max(1.0e-4)).clamp(1.0, db_to_lin(Self::MAX_DB));
+            let coeff = if desired < self.gain { self.down } else { self.up };
+            self.gain += (desired - self.gain) * coeff;
+        }
+        self.gain
+    }
+}
+
 pub struct Mixer {
     strips: [ChannelStrip; 4],
     auto: [AutoLeveler; 4],
@@ -343,6 +401,7 @@ impl Mixer {
                 gate: Gate::new(SAMPLE_RATE),
                 compressor: Compressor::new(SAMPLE_RATE),
                 pregain: PreGain::new(SAMPLE_RATE),
+            level: VoiceLevel::new(SAMPLE_RATE),
                 pre_limit: 1.0,
                 eq: StereoEq::new(SAMPLE_RATE),
                 highpass: boombox_dsp::Biquad::identity(),
@@ -725,10 +784,13 @@ impl Mixer {
             // Compressor follows the cleaned voice, not the raw room, so it does
             // not stack a second cut on top of the model.
             let comp = self.mic.compressor.gain_for(cleaned.abs());
-            let (left, right) = self
-                .mic
-                .eq
-                .process_pair(cleaned * gate * comp, cleaned * gate * comp);
+            let shaped = cleaned * gate * comp;
+            let level = if cleaning || params.mic.auto_level {
+                self.mic.level.gain_for(shaped)
+            } else {
+                1.0
+            };
+            let (left, right) = self.mic.eq.process_pair(shaped * level, shaped * level);
             self.mic.gain += (mic_target - self.mic.gain) * self.gain_coeff;
             self.mic.stream_gain += (mic_stream_target - self.mic.stream_gain) * self.gain_coeff;
             stream[i] += left * self.mic.stream_gain;
@@ -800,7 +862,9 @@ fn soft_limit(sample: f32, ceiling: f32) -> f32 {
 
 fn targets(params: &DspParams) -> [(f32, f32); 4] {
     let (game, chat) = crate::balance_gains(params.balance);
-    let factors = [game, chat, 1.0, 1.0];
+    // The chat mix weighs Chat against everything else: sliding toward
+    // Chat turns down Game, Media and Aux together, so a call stays on top.
+    let factors = [game, chat, game, game];
     let master = params.master.clamp(0.0, 1.5);
     std::array::from_fn(|index| {
         let channel = &params.channels[index];
@@ -978,6 +1042,23 @@ mod tests {
         mixer.snap(&params);
         let (_, stream, _) = run(&mut mixer, &params, [&zero, &zero, &zero, &zero], &voice);
         assert!(rms(&stream[half..]) < 0.0001, "mic leaked onto the stream");
+    }
+
+    #[test]
+    fn chat_side_turns_down_every_other_channel() {
+        let mut params = silence_params();
+        params.balance = 0.5;
+        let t = targets(&params);
+        assert!((t[1].0 - 1.0).abs() < 1e-6);
+        for index in [0, 2, 3] {
+            assert!((t[index].0 - 0.5).abs() < 1e-6, "channel {index}: {}", t[index].0);
+        }
+        params.balance = -0.5;
+        let t = targets(&params);
+        assert!((t[1].0 - 0.5).abs() < 1e-6);
+        for index in [0, 2, 3] {
+            assert!((t[index].0 - 1.0).abs() < 1e-6);
+        }
     }
 
     #[test]
@@ -1286,6 +1367,28 @@ mod pregain_tests {
         let mut pre = PreGain::new(SAMPLE_RATE);
         let last = settle(&mut pre, 0.4, 2);
         assert!((last - 1.0).abs() < 0.01, "loud voice was changed to {last}x");
+    }
+
+    #[test]
+    fn the_finished_voice_is_brought_to_call_level() {
+        let mut level = VoiceLevel::new(SAMPLE_RATE);
+        for s in tone(0.05, 48_000 * 10) {
+            level.gain_for(s);
+        }
+        let peak = tone(0.05, 4_800).iter().fold(0.0f32, |m, s| m.max(s.abs())) * level.gain_for(0.05);
+        assert!((peak - VoiceLevel::TARGET).abs() < 0.03, "quiet voice reached {peak}");
+        // A pause holds the gain; hiss does not wind it up.
+        let held = level.gain;
+        for s in tone(0.002, 48_000 * 5) {
+            level.gain_for(s);
+        }
+        assert!((level.gain - held).abs() < 0.01 * held, "{} -> {}", held, level.gain);
+        // A voice already loud is left alone.
+        let mut loud = VoiceLevel::new(SAMPLE_RATE);
+        for s in tone(0.5, 48_000 * 3) {
+            loud.gain_for(s);
+        }
+        assert!((loud.gain - 1.0).abs() < 0.01);
     }
 
     #[test]
