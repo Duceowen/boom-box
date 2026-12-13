@@ -207,9 +207,11 @@ impl ClockBuffer {
 
         let available_frames = (available + usize::from(self.pending_left.is_some())) / 2;
         if self.drift_enabled && !self.primed {
-            // Filling up (at the start or after a gap): an empty cushion says
-            // nothing about the source's speed, so learn nothing from it.
-            self.level = None;
+            // Filling up (at the start or after a gap): learn nothing while
+            // waiting. The smoothed level is kept across a gap: restarting it
+            // from the refilled (fuller than usual) cushion made a slow source
+            // look fast, so the speed went the wrong way and the gaps came
+            // faster (a wireless mic ticking every two seconds).
         } else if self.drift_enabled {
             let level = self.level.get_or_insert(available_frames as f64);
             *level += (available_frames as f64 - *level) * CLOCK_LEVEL_SMOOTHING;
@@ -368,6 +370,11 @@ impl ClockBuffer {
                     self.clean_frames = 0;
                 }
             }
+        }
+        if underrun && was_playing && self.drift_enabled {
+            // Running dry is the plainest sign the source is slower than us:
+            // count it as an empty cushion.
+            self.level = Some(0.0);
         }
         if underrun {
             self.underruns += 1;
@@ -829,6 +836,43 @@ mod tests {
         let (mut producer, consumer) = RingBuffer::new(48_000);
         let mut clock = ClockBuffer::new(consumer, true).with_target(720);
         assert!(run_slow_source(&mut clock, &mut producer, 30, 10) > 10);
+    }
+
+    /// A microphone that delivers evenly, 10 ms packets, `percent` slow.
+    fn run_slow_mic(clock: &mut ClockBuffer, percent: f64, seconds: usize) -> u64 {
+        let (mut producer, consumer) = RingBuffer::new(48_000);
+        std::mem::swap(&mut clock.consumer, &mut { consumer });
+        let mut output = vec![0.0; 960];
+        let mut owed = 0.0f64;
+        let mut underruns = 0;
+        for read in 0..seconds * 100 {
+            owed += 480.0 * (1.0 - percent / 100.0);
+            while owed >= 1.0 {
+                let _ = producer.push(0.1);
+                let _ = producer.push(0.1);
+                owed -= 1.0;
+            }
+            clock.read(&mut output);
+            let gaps = clock.take_underruns();
+            if read >= 10 * 100 {
+                underruns += gaps;
+            }
+        }
+        underruns
+    }
+
+    #[test]
+    fn a_slow_mic_settles_after_its_first_gaps_instead_of_ticking() {
+        // Before the fix, each refill restarted the level reading from a
+        // fuller-than-usual cushion, so a slow source looked fast and the
+        // speed ran the wrong way: a gap every couple of seconds, for hours.
+        let (_, consumer) = RingBuffer::new(4);
+        let mut clock = ClockBuffer::new(consumer, true).with_target(720).with_max_drift(0.02);
+        assert_eq!(run_slow_mic(&mut clock, 0.9, 120), 0);
+        let (_, consumer) = RingBuffer::new(4);
+        let mut clock = ClockBuffer::new(consumer, true).with_target(720);
+        assert_eq!(run_slow_mic(&mut clock, 0.4, 120), 0);
+        assert!((clock.speed_offset_percent() + 0.4).abs() < 0.15, "speed {}", clock.speed_offset_percent());
     }
 
     #[test]

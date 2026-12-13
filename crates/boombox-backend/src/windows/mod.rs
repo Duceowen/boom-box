@@ -1669,13 +1669,13 @@ fn engine(
             if cap_q_min == usize::MAX {
                 cap_q_min = 0;
             }
-            let (mic_q, mic_underruns, mic_drops) = if let Some(open) = mic_in.as_mut() {
+            let (mic_q, mic_underruns, mic_drops, mic_speed) = if let Some(open) = mic_in.as_mut() {
                 let q = open.consumer.queued_frames();
                 let u = open.consumer.take_underruns();
                 let d = open.consumer.take_drops();
-                (q, u, d)
+                (q, u, d, open.consumer.speed_offset_percent())
             } else {
-                (0, 0, 0)
+                (0, 0, 0, 0.0)
             };
             let (game_gain, chat_gain) = boombox_engine::balance_gains(control.dsp.balance);
             let mut active_ch = None;
@@ -1695,7 +1695,7 @@ fn engine(
                 log::info!("gain-audit no_active_input master={:.3} final_out_peak={:.4}", control.dsp.master, out_peak);
             }
             log::info!(
-                "render-metrics buf={buf_frames} target={tgt_frames} pad_pre={pad_pre_min}..{m_pad_pre_max} pad_post={pad_post_min}..{m_pad_post_max} write={write_min}..{m_write_max} wake_max_ms={:.2} timeouts={m_timeouts} frames={m_frames_total} cap_q={cap_q_min}..{cap_q_max} cap_u={cap_underruns} cap_d={cap_drops} mic_q={mic_q} mic_u={mic_underruns} mic_d={mic_drops} mic_in={held_in:.4} mic_out={held_mic:.4} side={held_side:.4} aec_lag={} aec_frozen={}{cap_detail}",
+                "render-metrics buf={buf_frames} target={tgt_frames} pad_pre={pad_pre_min}..{m_pad_pre_max} pad_post={pad_post_min}..{m_pad_post_max} write={write_min}..{m_write_max} wake_max_ms={:.2} timeouts={m_timeouts} frames={m_frames_total} cap_q={cap_q_min}..{cap_q_max} cap_u={cap_underruns} cap_d={cap_drops} mic_q={mic_q} mic_u={mic_underruns} mic_d={mic_drops} mic_s={mic_speed:+.2} mic_in={held_in:.4} mic_out={held_mic:.4} side={held_side:.4} aec_lag={} aec_frozen={}{cap_detail}",
                 m_wake_max_us as f64 / 1000.0,
                 ambient_aec.lag(),
                 ambient_aec.is_frozen(),
@@ -1770,6 +1770,7 @@ fn start_mic(device: &str) -> MicIn {
         discontinuity,
         thread,
         consumer: ClockBuffer::new(consumer, true).with_target(720),
+
         device: device.to_string(),
     }
 }
