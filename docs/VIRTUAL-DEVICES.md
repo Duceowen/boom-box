@@ -34,7 +34,33 @@ Rust: Microsoft's `windows-drivers-rs` builds working WDM, KMDF and UMDF
 drivers in Rust, but still with a lot of `unsafe`, and it has no ACX
 bindings. Those would have to be generated from the WDK headers ourselves.
 
-## Proposed shape
+## A way around signing: pretend to be a USB sound card
+
+Windows already ships a Microsoft-signed driver for USB sound cards
+(USB Audio Class 2). If Windows believes a USB sound card is plugged in, it
+creates the playback and recording devices itself, with its own signed
+driver.
+
+USB/IP lets a program on the same PC act as a USB device. `usbip-win2` is a
+free, open-source USB/IP client for Windows whose x64 drivers are signed by
+Microsoft (attestation, and WHLK-certified in recent releases), so no test
+mode is needed. The open-source "Virtual Cables" project uses exactly this
+trick to make its cables without a driver of its own.
+
+For Boom-Box this means:
+
+- Boom-Box (Rust, user mode) runs a small USB/IP server that describes a
+  USB sound card with the endpoints we want: Game, Chat, Media, Aux and a
+  silent park output, plus Mic and Stream inputs.
+- `usbip-win2` attaches it. Windows' own USB audio driver creates the
+  devices. No kernel code of ours, no signing fee.
+- The user installs `usbip-win2` once instead of VB-CABLE and Voicemeeter.
+
+Unknowns to test in a small prototype first: latency (USB audio runs in
+1 ms packets over a local socket), how stable the clocks are over hours,
+and how Windows names the endpoints.
+
+## Proposed shape (own kernel driver)
 
 Keep the driver as small as possible. It only moves audio between Windows
 and shared ring buffers. All mixing, cleanup, EQ and routing stay in the

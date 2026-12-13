@@ -315,7 +315,7 @@ impl BoomBoxApp {
             draw_boombox_mark(ui.painter(), logo_rect.center(), colors.text, colors.accent);
             let logo_resp = logo_resp.on_hover_text("Boom-Box");
             if logo_resp.clicked() {
-                self.nav = NavPage::Mixer;
+                self.go_to(NavPage::Mixer);
                 self.tab = 0;
                 // A few quick clicks on the logo show the theme's easter egg.
                 self.egg_clicks = self.egg_clicks.saturating_add(1);
@@ -358,7 +358,7 @@ impl BoomBoxApp {
                 let at = Pos2::new(rect.center().x - galley.size().x / 2.0, rect.bottom() - 12.0 - galley.size().y / 2.0);
                 ui.painter().galley(at, galley, c);
                 let resp = resp.on_hover_text(self.t(&format!("{key}.hint")));
-                if resp.clicked() { self.nav = page; }
+                if resp.clicked() { self.go_to(page); }
                 ui.add_space(4.0);
             }
         });
@@ -380,7 +380,7 @@ impl BoomBoxApp {
                 } else if resp.hovered() {
                     ui.painter().rect_filled(Rect::from_min_max(Pos2::new(rect.left(), rect.bottom()-2.0), Pos2::new(rect.right(), rect.bottom())), CornerRadius::ZERO, colors.hairline);
                 }
-                if resp.clicked() { self.tab = i; self.nav = NavPage::Mixer; }
+                if resp.clicked() { self.tab = i; self.go_to(NavPage::Mixer); }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
@@ -870,11 +870,13 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
     }
 
     fn routing_page(&mut self, ui: &mut Ui, colors: &Colors) {
-        page_header(ui, colors, &self.t("nav.routing.title"), &self.t("nav.routing.hint"));
-        self.apps_tray(ui, colors);
-        ui.add_space(8.0);
-        for i in 0..4 { self.channel_routing_row(ui, colors, i); ui.add_space(6.0); }
-        self.unrouted_apps(ui, colors);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            page_header(ui, colors, &self.t("nav.routing.title"), &self.t("nav.routing.hint"));
+            self.apps_tray(ui, colors);
+            ui.add_space(8.0);
+            for i in 0..4 { self.channel_routing_row(ui, colors, i); ui.add_space(6.0); }
+            self.unrouted_apps(ui, colors);
+        });
     }
 
     fn channel_routing_row(&mut self, ui: &mut Ui, colors: &Colors, index: usize) {
@@ -1154,7 +1156,11 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                     let channel = boombox_engine::assigned_channel(&app.match_key, &self.config.pins, self.config.route_unassigned_to_game);
                     let color = channel.map(|i| colors.channel(i)).unwrap_or(colors.text_muted);
                     let key = app.match_key.clone(); let label = app.label.clone();
-                    let response = ui.dnd_drag_source(egui::Id::new(("tray", &key)), key.clone(), |ui| { self.app_chip(ui, colors, &label, app.capture_peak, color); }).response;
+                    // A fixed width: a tile that takes "the rest of the row"
+                    // pushes the next one off the right edge of the window.
+                    let response = ui.dnd_drag_source(egui::Id::new(("tray", &key)), key.clone(), |ui| {
+                        ui.allocate_ui(Vec2::new(220.0, 48.0), |ui| { self.app_chip(ui, colors, &label, app.capture_peak, color); });
+                    }).response;
                     response.context_menu(|ui| { for target in targets() { if ui.button(self.target_label(target)).clicked() { self.move_app(&key, &label, target); ui.close(); } } });
                 }
             });
@@ -1320,6 +1326,16 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
             else { let detected = devices.iter().find(|d| d.name == choice).map(|d| MicType::detect(&d.description)).unwrap_or(MicType::Unknown); self.config.input_device = choice; if self.config.mic.mic_type == MicType::Unknown && detected != MicType::Unknown { self.config.mic.mic_type = detected; } }
             self.push();
         }
+    }
+
+    /// Change page. The EQ page keeps the channel it is editing in `self.eq`;
+    /// leaving the page clears it, or the floating EQ window would open
+    /// with that channel the moment you click away.
+    fn go_to(&mut self, page: NavPage) {
+        if self.nav == NavPage::Eq && page != NavPage::Eq {
+            self.eq = None;
+        }
+        self.nav = page;
     }
 
     fn eq_window(&mut self, ctx: &egui::Context, colors: &Colors) {
