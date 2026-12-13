@@ -41,6 +41,9 @@ mod probe {
             [mode, pid, secs, file] if mode == "record" => {
                 record(pid.parse().expect("a process id"), secs.parse().expect("seconds"), file)
             }
+            [mode, device, secs, file] if mode == "mic" => {
+                mic(device, secs.parse().expect("seconds"), file)
+            }
             [mode, pid] if mode == "timing" => timing(pid.parse().expect("a process id")),
             [device] => run(device),
             _ => eprintln!("usage: surround_probe <playback device name part>"),
@@ -131,7 +134,26 @@ mod probe {
     /// plays (stereo float, 48 kHz) so it can be checked for clicks.
     fn record(pid: u32, seconds: u64, file: &str) {
         let _ = wasapi::initialize_mta();
-        let mut client = AudioClient::new_application_loopback_client(pid, true).expect("process loopback");
+        let client = AudioClient::new_application_loopback_client(pid, true).expect("process loopback");
+        save_capture(client, seconds, file);
+    }
+
+    /// `surround_probe mic <recording device name part> <seconds> <file.wav>`:
+    /// save what a recording device hears, untouched (shared mode).
+    fn mic(part: &str, seconds: u64, file: &str) {
+        let _ = wasapi::initialize_mta();
+        let enumerator = DeviceEnumerator::new().expect("device enumerator");
+        let collection = enumerator.get_device_collection(Direction::Capture).expect("devices");
+        let wanted = part.to_lowercase();
+        let device = (0..collection.get_nbr_devices().expect("device count"))
+            .filter_map(|index| collection.get_device_at_index(index).ok())
+            .find(|device| device.get_friendlyname().unwrap_or_default().to_lowercase().contains(&wanted))
+            .unwrap_or_else(|| panic!("no recording device whose name contains {part:?}"));
+        eprintln!("recording {}", device.get_friendlyname().unwrap_or_default());
+        save_capture(device.get_iaudioclient().expect("audio client"), seconds, file);
+    }
+
+    fn save_capture(mut client: AudioClient, seconds: u64, file: &str) {
         let format = WaveFormat::new(32, 32, SampleType::Float, RATE as usize, 2, None);
         let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 200_000 };
         client.initialize_client(&format, Direction::Capture, mode, None).expect("init");

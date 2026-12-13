@@ -9,9 +9,11 @@
 //! while the user speaks is what prevents the metallic "monster" artifacts of
 //! an unconstrained adaptive filter.
 
-const REFERENCE_LEN: usize = 4096;
+// The reference is Boom-Box's mix before Windows' playback buffer and the
+// headset's wireless link, so the echo can arrive up to ~85 ms later.
+const REFERENCE_LEN: usize = 8192;
 const MIC_LEN: usize = 2048;
-const MAX_LAG: usize = 2048;
+const MAX_LAG: usize = 4096;
 const ALIGN_WINDOW: usize = 1024;
 const ALIGN_PERIOD: usize = 4096;
 const ALIGN_STEP: usize = 4;

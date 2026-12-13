@@ -843,9 +843,6 @@ fn engine(
     let mut captures: HashMap<u32, Capture> = HashMap::new();
     let mut mic_in: Option<MicIn> = None;
     let mut next_mic_attempt = Instant::now();
-    let mut echo_ref: Option<MicIn> = None;
-    let mut echo_id = String::new();
-    let mut next_echo_attempt = Instant::now();
     let mut ambient_aec = AcousticEchoCanceller::new(2048);
     let mut mixer = Mixer::new();
     let mut control_epoch = 0;
@@ -861,6 +858,7 @@ fn engine(
     let mut held_channel_in = [0.0f32; 4];
     let mut held_channel_post = [0.0f32; 4];
     let mut sidetone_filter = SidetoneFilter::default();
+    let mut ambient_on = false;
     let mut ambient_hp = Biquad::design(FilterKind::HighPass, 80.0, 0.0, 0.707, 48_000.0);
     let mut ambient_lp = Biquad::design(FilterKind::LowPass, 9_000.0, 0.0, 0.707, 48_000.0);
     let mut ambient_gate = Gate::new(48_000.0);
@@ -1084,29 +1082,6 @@ fn engine(
             next_mic_attempt = Instant::now() + Duration::from_millis(500);
         }
 
-        // Ambient sidetone needs a reference of what is playing in the
-        // headset. Capture the render endpoint in loopback mode so the
-        // canceller can subtract headset bleed from the microphone.
-        let wanted_echo = if shared.sidetone_ambient.load(Ordering::Relaxed) {
-            control.output_device.as_str()
-        } else {
-            ""
-        };
-        if wanted_echo.is_empty() {
-            if let Some(old) = echo_ref.take() {
-                let _ = retired_tx.send(Retired::Mic(old));
-            }
-            echo_id.clear();
-        } else if echo_ref.is_none() || echo_id != wanted_echo {
-            if let Some(old) = echo_ref.take() {
-                let _ = retired_tx.send(Retired::Mic(old));
-            }
-            echo_ref = Some(start_echo_ref(wanted_echo));
-            echo_id = wanted_echo.to_string();
-            ambient_aec.reset();
-            next_echo_attempt = Instant::now() + Duration::from_millis(500);
-        }
-        let _ = &mut next_echo_attempt;
 
         let Some(render_output) = render.as_ref() else {
             thread::sleep(Duration::from_millis(10));
@@ -1278,17 +1253,6 @@ fn engine(
                 buffers.mic.fill(0.0);
             }
         }
-        buffers.echo_ref.fill(0.0);
-        if let Some(open) = echo_ref.as_mut() {
-            if open.discontinuity.swap(false, Ordering::Relaxed) {
-                open.consumer.reset();
-            }
-            open.consumer.read(&mut buffers.echo_ref);
-            if open.discontinuity.swap(false, Ordering::Relaxed) {
-                open.consumer.reset();
-                buffers.echo_ref.fill(0.0);
-            }
-        }
         // Keep an untouched copy before the mixer runs. Raw sidetone must not
         // inherit the gate, model, compressor, EQ, or target-speaker delay.
         buffers.mic_raw.copy_from_slice(&buffers.mic);
@@ -1329,6 +1293,11 @@ fn engine(
             &mut buffers.stream,
             &mut buffers.mic_out,
         );
+        // Ambient sidetone's echo canceller needs what is about to play in the
+        // headset, without the sidetone itself. Recording the headset output
+        // (as before) also captured the sidetone, so with nothing else playing
+        // the canceller learned to cancel your own voice: warbly static.
+        buffers.echo_ref.copy_from_slice(&buffers.headphones);
         if let Some(result) = mixer.take_target_enrollment() {
             if let Ok(mut slot) = shared.target_enrollment.lock() {
                 *slot = Some(result);
@@ -1380,6 +1349,7 @@ fn engine(
         // voice model, gate, compressor, mic mute, and force_ignore_echo.
         let raw_sidetone = monitoring && shared.sidetone_raw.load(Ordering::Relaxed);
         let ambient_sidetone = monitoring && shared.sidetone_ambient.load(Ordering::Relaxed);
+        let ambient_was_on = std::mem::replace(&mut ambient_on, ambient_sidetone);
         let cleaned_sidetone = monitoring && !raw_sidetone && !ambient_sidetone && !force_ignore_echo;
         let own_sidetone = monitoring
             && !control.sidetone_output.is_empty()
@@ -1411,6 +1381,9 @@ fn engine(
                 release_ms: 250.0,
                 hysteresis_db: 6.0,
             };
+            if !ambient_was_on {
+                ambient_aec.reset();
+            }
             ambient_gate.set(&gate_params, 48_000.0);
             for frame in 0..(buffers.sidetone_input.len() / 2) {
                 let i = frame * 2;
@@ -1780,30 +1753,6 @@ fn start_mic(device: &str) -> MicIn {
         discontinuity,
         thread,
         consumer: ClockBuffer::new(consumer, true).with_target(720),
-        device: device.to_string(),
-    }
-}
-
-fn start_echo_ref(device: &str) -> MicIn {
-    let (producer, consumer) = RingBuffer::<f32>::new(16_384);
-    let stop = Arc::new(AtomicBool::new(true));
-    let stop_thread = Arc::clone(&stop);
-    let discontinuity = Arc::new(AtomicBool::new(false));
-    let discontinuity_thread = Arc::clone(&discontinuity);
-    let last_packet_ms = Arc::new(AtomicU64::new(now_ms()));
-    let packet_ms = Arc::clone(&last_packet_ms);
-    let device_thread = device.to_string();
-    let thread = thread::Builder::new()
-        .name("boombox-echo-ref".into())
-        .spawn(move || {
-            capture_echo_ref(&device_thread, producer, stop_thread, discontinuity_thread, packet_ms)
-        })
-        .ok();
-    MicIn {
-        stop,
-        discontinuity,
-        thread,
-        consumer: ClockBuffer::new(consumer, false),
         device: device.to_string(),
     }
 }
@@ -2818,87 +2767,6 @@ fn open_input(
         .get_audiocaptureclient()
         .map_err(|err| err.to_string())?;
     log::info!("input format device={} 48000Hz 2ch float32 (autoconvert+src_default_quality)", if device_id.is_empty() { "default" } else { device_id });
-    client.start_stream().map_err(|err| err.to_string())?;
-    Ok((client, capture, event))
-}
-
-fn capture_echo_ref(
-    device: &str,
-    mut producer: Producer<f32>,
-    stop: Arc<AtomicBool>,
-    discontinuity: Arc<AtomicBool>,
-    last_packet_ms: Arc<AtomicU64>,
-) {
-    let _mmcss = boost_audio_thread();
-    let _ = wasapi::initialize_mta();
-    let client = match open_echo_ref(device) {
-        Ok(client) => client,
-        Err(err) => {
-            log::warn!("could not open headset echo reference: {err}");
-            return;
-        }
-    };
-    log::info!("headset echo reference open ({})", if device.is_empty() { "default".to_string() } else { device.to_string() });
-    let (mut audio, capture, event) = client;
-    let mut pending = VecDeque::new();
-    let mut incoming = Vec::new();
-    let mut bytes = Vec::new();
-    while stop.load(Ordering::Relaxed) {
-        let _ = event.wait_for_event(200);
-        loop {
-            if !stop.load(Ordering::Relaxed) {
-                break;
-            }
-            let frames = match capture.get_next_packet_size() {
-                Ok(Some(frames)) => frames,
-                _ => break,
-            };
-            if frames == 0 {
-                break;
-            }
-            bytes.resize(frames as usize * 8, 0);
-            let Ok((got, info)) = capture.read_from_device(&mut bytes) else {
-                break;
-            };
-            if info.flags.data_discontinuity {
-                pending.clear();
-                discontinuity.store(true, Ordering::Relaxed);
-                continue;
-            }
-            let samples = (got as usize) * 2;
-            incoming.clear();
-            incoming.reserve(samples);
-            for chunk in bytes[..samples * 4].chunks_exact(4) {
-                let sample = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                incoming.push(if sample.is_finite() { sample } else { 0.0 });
-            }
-            last_packet_ms.store(now_ms(), Ordering::Relaxed);
-            push_pending(&mut pending, &incoming, &mut producer);
-        }
-        let _ = &mut audio;
-    }
-    let _ = audio.stop_stream();
-}
-
-fn open_echo_ref(device_id: &str) -> Result<(AudioClient, AudioCaptureClient, wasapi::Handle), String> {
-    let enumerator = DeviceEnumerator::new().map_err(|err| err.to_string())?;
-    let device = saved_or_default(&enumerator, device_id, Direction::Render)?;
-    let mut client = device.get_iaudioclient().map_err(|err| err.to_string())?;
-    let format = WaveFormat::new(32, 32, SampleType::Float, 48_000, 2, None);
-    let mode = StreamMode::EventsShared {
-        autoconvert: true,
-        buffer_duration_hns: 100_000,
-    };
-    // Render endpoint + capture direction is WASAPI loopback.
-    client
-        .initialize_client(&format, Direction::Capture, mode, None)
-        .map_err(|err| err.to_string())?;
-    let event = client
-        .set_get_eventhandle()
-        .map_err(|err| err.to_string())?;
-    let capture = client
-        .get_audiocaptureclient()
-        .map_err(|err| err.to_string())?;
     client.start_stream().map_err(|err| err.to_string())?;
     Ok((client, capture, event))
 }
