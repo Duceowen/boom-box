@@ -12,7 +12,7 @@ No console window opens with the program. The log is still written. To watch it 
 2. Pin that program to Chat or Media. The pin is remembered. New programs go to Game unless you turn that off.
 3. Open the equalizer on a channel and drag a band. The change is on the mix Boom-Box plays to the headphones.
 4. Move the balance slider. Toward Game, Chat gets quieter. Toward Chat, Game gets quieter. Media and Aux stay put.
-5. Talk into the microphone and switch the mic mode (Off, Light, Strong, Isolate, My voice) and the strength slider. Off is the lightweight default. Other programs do not hear the cleaned mic unless you pick a cable under "Virtual microphone".
+5. Talk into the microphone and switch the mic mode (Microphone, My voice), the noise reduction box, and the strength slider. Microphone without noise reduction is the default. Other programs do not hear the cleaned mic unless you pick a cable under "Virtual microphone".
 6. Pick the microphone type and click Apply preset. Headset, dynamic, condenser, USB, and lavalier choices provide different starting points for the gate, compressor, and target-voice threshold.
 7. Move Pitch or Formant / character away from zero to hear a natural voice-shape adjustment. Both start at zero and the shifter is not created until they are moved. Reset voice shape returns both to zero.
 8. Select My voice, click Enroll my voice, and speak normally for three seconds. The profile is stored in Boom-Box's settings. This mode adds about 0.8 seconds of delay, uses more CPU and memory, and reduces rather than perfectly removes overlapping voices. Switch modes to unload the speaker model.

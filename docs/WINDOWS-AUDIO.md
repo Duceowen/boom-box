@@ -22,11 +22,11 @@ That is worse than four real virtual speakers in two ways: latency is shared-mod
 - List render and capture endpoints. The combo stores the MMDevice id. An empty output means the default render device.
 - One capture thread per managed process: `AudioClient::new_application_loopback_client` (WASAPI process loopback, `AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK`), 48 kHz stereo float, shared mode, event driven, a 20 ms buffer, with the format converter on. The process tree is included.
 - Mix those captures in the shared engine and write the headphone block to a shared-mode render client on the selected device. The block is 256 frames, the same as Linux.
-- Optional: mute that process's own session with `ISimpleAudioVolume`, the same control as the system volume mixer. The window checkbox defaults to on. Boom-Box remembers what it muted and unmutes on exit. Turning the checkbox off unmutes as well.
-- Optional: point that process at an existing render endpoint with `Windows.Media.Internal.AudioPolicyConfig`. The window calls this "Move apps to". Clearing it removes an override Boom-Box itself set.
+- Optional, with the silence checkbox on: point that process at an existing render endpoint with `Windows.Media.Internal.AudioPolicyConfig`. The window calls this "Move apps to". The move is sent once per process and again only when the target changes. Every call restarts that program's stream, and repeating it every scan (0.75 s) cut a 20-40 ms hole each time. Clearing it, or quitting, puts each program back. A device that is the headphones, the microphone cable, or gone is never used.
+- Optional, with the silence checkbox on and no "Move apps to" device: mute that process's own session with `ISimpleAudioVolume`, the same control as the system volume mixer. Boom-Box remembers what it muted and unmutes on exit, and after a crash on the next start.
 - Optional: play the cleaned microphone into a playback device the user named. Other programs then record the capture side of that device, if the device has one.
 - Capture the selected microphone (or the default one) and run it through the same voice chain. The meter shows the cleaned signal. Other programs hear it only if "Virtual microphone" points at a cable.
-- The same settings file and the same "start when I log in" Run key as before.
+- The same settings file, and a "Start with Windows" entry under the `Run` key: `"<path>\boom-box.exe" --background`, which starts in the tray. Boom-Box rewrites the entry each time it starts while the option is on, so a moved install or an older entry is corrected.
 - A log at `%LOCALAPPDATA%\Boom-Box\logs\boombox.log`, flushed as it is written, including panics. Settings stay in `%APPDATA%\Boom-Box\config.json`.
 
 A program set to Direct is not captured. Unassigned programs go to Game when that routing option is on, matching Linux.
@@ -35,7 +35,7 @@ A program set to Direct is not captured. Unassigned programs go to Game when tha
 
 Process loopback (`AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK`) is aimed at a process, not at an endpoint. The capture is the audio that process submits, whichever playback device it is pointed at. Moving that process onto a different render endpoint with the per-app policy therefore takes the untreated copy off the headset without taking it out of the capture. Boom-Box plays the processed mix to the headphones and puts the per-app route back on exit.
 
-That is the default on Windows when no virtual cable is installed: Boom-Box picks an endpoint you are unlikely to be listening to (a monitor output, or a streaming endpoint) and offers it as **Sink device (silent)**. A normal speaker or DAC is not chosen for you, so it stays free for a channel such as Aux. A software endpoint that disappears when another program quits is not treated as a cable and is not used as this sink. A monitor that has speakers of its own will still play. The policy call is undocumented and can fail until the program has an audio session.
+That is the default on Windows when no virtual cable is installed: Boom-Box picks an endpoint you are unlikely to be listening to (a monitor output, or a streaming endpoint) and offers it as **Sink device (silent)**. A normal speaker or DAC is not chosen for you, so it stays free for a channel such as Aux. A software endpoint that disappears when another program quits is not treated as a cable and is not used as this sink. A monitor that has speakers of its own will still play. A virtual input that plays nowhere on its own, such as Voicemeeter Input with the Voicemeeter window closed, is a good choice and is what the tested setup uses. The policy call is undocumented and can fail until the program has an audio session.
 
 `boombox.exe` is a Windows GUI program. Starting it does not open a console, and Boom-Box does not launch child processes. The log stays in `%LOCALAPPDATA%\Boom-Box\logs\boombox.log`. `boombox.exe --console` allocates a console for debugging.
 
@@ -52,7 +52,7 @@ A normal program cannot create a render endpoint or a capture endpoint. These st
 - Four outputs other programs can select by name (Game, Chat, Media, Aux).
 - A capture endpoint for the cleaned microphone. Playing into a cable's playback side is the workaround. There is no workaround when no cable is installed: the cleaned microphone stays inside Boom-Box.
 - A post-equalizer device a capture tool can record per channel. See the OBS section.
-- A guaranteed single copy of each program. Process loopback does not detach the program from the device it is already using. Mute is the user-mode attempt. Moving the program onto a cable is the reliable one. Both are offered. Mute-versus-loopback has not been verified on hardware: on some builds, muting the session also silences the loopback. The checkbox hint says to turn mute off if a program goes silent in Boom-Box too.
+- A guaranteed single copy of each program. Process loopback does not detach the program from the device it is already using. Mute is the user-mode attempt. Moving the program onto a silent device is the reliable one. Both are offered. On Windows 11 build 26300, muting the session also silences the loopback: every app read 0% in Boom-Box while muted. That is why a "Move apps to" device, when set, is used instead of mute.
 
 Passing a null device id to the policy class does not reliably mute a program. It tends to fall back to the system default. That is why mute is a separate call.
 
@@ -100,7 +100,7 @@ The workaround in the window is "Virtual microphone": Boom-Box opens a render st
 
 ## Latency, CPU, anti-cheat
 
-**Latency.** The loopback client and the render client each ask for a 20 ms shared buffer, and the mixer runs in 256-frame blocks (about 5 ms at 48 kHz). A reasonable expectation for the game path is roughly 30–50 ms on top of whatever the headset's own driver adds, before the voice models. Those models add their own delay on the microphone only (about 20 ms for Light and Isolate, about 40 ms for Strong). A kernel cable in exclusive mode can be shorter. We have not measured this on hardware. Shared mode is also what lets Windows resample if the headset is not 48 kHz.
+**Latency.** The loopback client and the render client each ask for a 20 ms shared buffer, and the mixer runs in 256-frame blocks (about 5 ms at 48 kHz). A reasonable expectation for the game path is roughly 30–50 ms on top of whatever the headset's own driver adds, before the voice models. Those models add their own delay on the microphone only (about 20 ms for Microphone with noise reduction, about 40 ms for My voice). A kernel cable in exclusive mode can be shorter. We have not measured this on hardware. Shared mode is also what lets Windows resample if the headset is not 48 kHz.
 
 **CPU.** One capture thread per managed process, plus the mixer thread, plus the voice model on the microphone. A game, a voice chat, and a browser is the shape this is aimed at. Dozens of loopback clients cost more than one driver graph. The converter is on, so a program that renders at another rate does not have to match.
 

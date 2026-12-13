@@ -11,26 +11,23 @@
 //! Audio EQ Cookbook (the standard biquad formulas used across the industry).
 
 mod biquad;
-mod declick;
 mod dynamics;
 mod echo;
 mod eq;
-mod expander;
+mod headphone;
 mod speaker;
 mod spectrum;
-mod suppressor;
 mod voice;
-mod voxlock;
 
 pub use biquad::{Biquad, FilterKind};
-pub use declick::Declick;
 pub use dynamics::{AutoLeveler, Compressor, CompressorParams, Gate, GateParams};
 pub use echo::AcousticEchoCanceller;
-pub use expander::AdaptiveExpander;
 pub use eq::{EqBand, EqSettings, StereoEq, MAX_BANDS};
+pub use headphone::{
+    BassMode, Crossfeed, HeadphoneChain, HeadphoneParams, HeadsetProfile, LIMITER_LOOKAHEAD,
+};
 pub use speaker::{EnrollmentInfo, TargetVoiceGate};
 pub use spectrum::{Spectrum, SPECTRUM_BANDS, SPECTRUM_LABELS};
-pub use suppressor::{bin_gain, Suppressor, SuppressorParams};
 pub use voice::{MicType, VoiceCleaner, VoiceMode, VoiceParams};
 
 /// Samples per second for the whole mixer. PulseAudio resamples if a device

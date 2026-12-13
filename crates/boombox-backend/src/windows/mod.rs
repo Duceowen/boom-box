@@ -34,7 +34,7 @@ use wasapi::{
 use crate::model::{load_f32, store_f32};
 use crate::winplan::{
     capture_plan, capture_roots, looks_like_user_cable, process_tree_members, push_pending,
-    CaptureCandidate, ClockBuffer,
+    CaptureCandidate, ClockBuffer, APP_CUSHION_FRAMES, APP_CUSHION_MAX_FRAMES, APP_CUSHION_MIN_FRAMES,
 };
 use crate::{AudioDevice, Snapshot};
 
@@ -508,12 +508,16 @@ fn restore_stale_state() {
         .filter_map(|line| line.trim().parse::<u32>().ok())
         .collect();
     for pid in &pids {
-        // Only undo our own mute. Changing a process's output device here is
-        // legacy silent-sink behavior and can disturb unrelated apps.
+        // Only pids Boom-Box itself muted or moved are recorded here.
         match policy::set_session_mute(*pid, false) {
             Ok(_) => log::info!("restored stale mute for pid {pid}"),
             Err(err) if err.contains("0x80070057") => {}
             Err(err) => log::warn!("could not restore stale mute for pid {pid}: {err}"),
+        }
+        match policy::set_process_render_device(*pid, None) {
+            Ok(()) => log::info!("restored the output of pid {pid}"),
+            Err(err) if err.contains("0x80070057") => {}
+            Err(err) => log::warn!("could not restore the output of pid {pid}: {err}"),
         }
     }
     let _ = std::fs::remove_file(&path);
@@ -529,6 +533,12 @@ fn clear_restore_state() {
     let _ = std::fs::remove_file(restore_path());
 }
 
+/// What Windows runs at login: quoted, so a path with spaces works, and
+/// `--background`, so the window does not pop up every time you sign in.
+fn login_command(exe: &std::path::Path) -> String {
+    format!("\"{}\" --background", exe.display())
+}
+
 pub fn set_start_on_login(enabled: bool) -> Result<(), String> {
     use winreg::enums::*;
     use winreg::RegKey;
@@ -539,7 +549,7 @@ pub fn set_start_on_login(enabled: bool) -> Result<(), String> {
     let _ = key.delete_value("Boom-Box");
     if enabled {
         let exe = std::env::current_exe().map_err(|err| err.to_string())?;
-        key.set_value("Boom-Box", &exe.display().to_string())
+        key.set_value("Boom-Box", &login_command(&exe))
             .map_err(|err| err.to_string())?;
     } else {
         let _ = key.delete_value("Boom-Box");
@@ -556,6 +566,10 @@ struct HostState {
     last_note: String,
     desired_silence: bool,
     next_policy_attempt: Instant,
+    /// Where each process of the app was last moved ("" = back to normal).
+    /// Telling Windows again, even to the same device, restarts the app's
+    /// stream: re-sending it every 0.75 s cut a 20-40 ms hole each time.
+    moved_to: HashMap<u32, String>,
 }
 
 impl Default for HostState {
@@ -565,6 +579,7 @@ impl Default for HostState {
             last_note: String::new(),
             desired_silence: false,
             next_policy_attempt: Instant::now(),
+            moved_to: HashMap::new(),
         }
     }
 }
@@ -881,7 +896,15 @@ fn engine(
         let wanted = &control.output_device;
         if render.is_none() || wanted != &render_id {
             if Instant::now() >= next_render_attempt {
-                match open_render(wanted) {
+                // A saved headphone output that no longer exists falls back to
+                // the Windows default, which is what the picker shows.
+                let opened = if !wanted.is_empty() && !device_exists(wanted, false) {
+                    log::warn!("saved output {wanted} is gone; using the Windows default");
+                    open_render("")
+                } else {
+                    open_render(wanted)
+                };
+                match opened {
                     Ok(client) => {
                         log::info!(
                             "playing the mix to {}",
@@ -1564,7 +1587,16 @@ fn engine(
                 cap_underruns += u;
                 cap_drops += d;
                 use std::fmt::Write as _;
-                let _ = write!(cap_detail, " p{}:q{}u{}d{}", pid, q, u, d);
+                let _ = write!(
+                    cap_detail,
+                    " p{}:q{}u{}d{}s{:+.2}t{}",
+                    pid,
+                    q,
+                    u,
+                    d,
+                    capture.consumer.speed_offset_percent(),
+                    capture.consumer.target_frames()
+                );
             }
             if cap_q_min == usize::MAX {
                 cap_q_min = 0;
@@ -1705,15 +1737,17 @@ fn note_once(host: &mut HostState, message: String) {
     }
 }
 
-/// Suppress an app's raw playback by muting its Windows audio session.
+/// Suppress an app's raw playback so only Boom-Box's mix is heard.
 ///
-/// Process-loopback capture taps the app's stream before the session mute, so
-/// BoomBox still receives the audio while the user only hears the processed mix.
-/// This replaces the old "move the app to a silent sink" trick, which was both
-/// fragile and left apps with no sound when BoomBox failed to clean up.
+/// With a "Move apps to" device (`park`), the app is pointed at that silent
+/// device. Process loopback still records it there. Without one, its Windows
+/// audio session is muted instead; on some Windows builds that also silences
+/// the loopback, so the app goes quiet in Boom-Box too (seen on 26300, where
+/// every capture read 0% while muted). Both are undone on exit and, after a
+/// crash, on the next start.
 ///
-/// Returns true when the raw path is reliably muted.
-fn apply_host(pid: u32, members: &[u32], host: &mut HostState, silence: bool) -> bool {
+/// Returns true when the raw path is reliably suppressed.
+fn apply_host(pid: u32, members: &[u32], host: &mut HostState, silence: bool, park: &str) -> bool {
     let now = Instant::now();
     if host.desired_silence != silence {
         host.desired_silence = silence;
@@ -1726,7 +1760,22 @@ fn apply_host(pid: u32, members: &[u32], host: &mut HostState, silence: bool) ->
     let mut changed_any = false;
     let mut failed = false;
     for &member in targets {
-        match policy::set_session_mute(member, silence) {
+        let want = if silence { park } else { "" };
+        let result = if park.is_empty() && !host.moved_to.values().any(|to| !to.is_empty()) {
+            policy::set_session_mute(member, silence).map(|_| ())
+        } else if host.moved_to.get(&member).map(String::as_str) == Some(want) {
+            // Already there. Telling Windows again would restart the stream.
+            Ok(())
+        } else {
+            // Never leave a mute from an earlier run on a moved app.
+            let _ = policy::set_session_mute(member, false);
+            let moved = policy::set_process_render_device(member, (!want.is_empty()).then_some(want));
+            if moved.is_ok() {
+                host.moved_to.insert(member, want.to_string());
+            }
+            moved
+        };
+        match result {
             Ok(_) => {
                 changed_any = true;
                 if silence {
@@ -1943,6 +1992,19 @@ fn scan_captures(
     note_new_sessions(seen_sessions, &sessions, &wanted);
     let mut live = Vec::new();
     let silence = shared.silence_apps.load(Ordering::Relaxed);
+    // Apps are moved only onto a device that exists and is neither the
+    // headphones nor the cable the microphone plays into; otherwise they would
+    // be heard twice, or end up in the microphone.
+    let park = {
+        let wanted = lock_string(&shared.park_device);
+        let headphones = lock_string(&shared.output_device);
+        let mic_cable = lock_string(&shared.mic_cable);
+        if !wanted.is_empty() && wanted != headphones && wanted != mic_cable && device_exists(&wanted, false) {
+            wanted
+        } else {
+            String::new()
+        }
+    };
     // The cable notice belongs to refresh_devices, which runs once a second.
     // Clearing it here every scan made the message flash on and off.
 
@@ -2003,7 +2065,7 @@ fn scan_captures(
         };
         let members = process_tree_members(app_root, &parents);
         let mut host = previous.map(|spec| spec.host.clone()).unwrap_or_default();
-        let muted = apply_host(pid, &members, &mut host, silence);
+        let muted = apply_host(pid, &members, &mut host, silence, &park);
         // Only play the captured audio when the raw path is actually suppressed.
         // Otherwise the app would be heard twice: once directly and once through
         // the mix, which is the phasey echo this routing used to produce.
@@ -2074,7 +2136,15 @@ fn start_capture(spec: CaptureSpec) -> Capture {
         discontinuity,
         last_packet_ms,
         thread,
-        consumer: ClockBuffer::new(consumer, true),
+        // Process loopback delivers 10 ms packets, an app's rate was measured
+        // up to 1.7% off the headphones', and a virtual device sometimes leaves
+        // a 30 ms hole. The level is taken before a 480-frame read; see
+        // APP_CUSHION_FRAMES for the sizes. A 5 ms cushion and a 0.25%
+        // correction ran dry 1-3 times a second, heard as crackle.
+        consumer: ClockBuffer::new(consumer, true)
+            .with_target(APP_CUSHION_FRAMES)
+            .with_adaptive_target(APP_CUSHION_MIN_FRAMES, APP_CUSHION_MAX_FRAMES)
+            .with_max_drift(0.02),
         capture_enabled: spec.capture_enabled,
         processed_enabled: spec.processed_enabled,
         was_processed: spec.processed_enabled,
@@ -2145,6 +2215,7 @@ fn capture_process(
     let mut pending = VecDeque::new();
     let mut incoming = Vec::new();
     let mut bytes = Vec::new();
+    let (mut late_packets, mut worst_gap, mut late_report) = (0u32, 0u64, Instant::now());
     while stop.load(Ordering::Relaxed) {
         let _timed_out = event.wait_for_event(200).is_err();
         loop {
@@ -2175,6 +2246,19 @@ fn capture_process(
                 continue;
             }
             let nowp = now_ms();
+            let gap = nowp.saturating_sub(last_packet_ms.load(Ordering::Relaxed));
+            if (25..1000).contains(&gap) {
+                late_packets += 1;
+                worst_gap = worst_gap.max(gap);
+            }
+            if late_report.elapsed() >= Duration::from_secs(5) {
+                if late_packets > 0 {
+                    log::debug!("capture pid {pid}: {late_packets} packets over 25 ms apart in 5 s (worst {worst_gap} ms)");
+                }
+                late_packets = 0;
+                worst_gap = 0;
+                late_report = Instant::now();
+            }
             let samples = (got as usize) * 2;
             incoming.clear();
             incoming.reserve(samples);
@@ -2579,19 +2663,33 @@ fn capture_mic(
     let _ = audio.stop_stream();
 }
 
+/// The saved device, or the Windows default when it no longer exists. Windows
+/// gives a headset a new id when it is re-paired or moved to another port,
+/// and the picker then shows "Default", so that is what should play.
+fn saved_or_default(
+    enumerator: &DeviceEnumerator,
+    device_id: &str,
+    direction: Direction,
+) -> Result<wasapi::Device, String> {
+    if !device_id.is_empty() {
+        match enumerator.get_device(device_id) {
+            Ok(device) => return Ok(device),
+            Err(err) => log::warn!(
+                "saved {} {device_id} is gone ({err}); using the Windows default",
+                if direction == Direction::Capture { "microphone" } else { "output" }
+            ),
+        }
+    }
+    enumerator
+        .get_default_device(direction)
+        .map_err(|err| err.to_string())
+}
+
 fn open_input(
     device_id: &str,
 ) -> Result<(AudioClient, AudioCaptureClient, wasapi::Handle), String> {
     let enumerator = DeviceEnumerator::new().map_err(|err| err.to_string())?;
-    let device = if device_id.is_empty() {
-        enumerator
-            .get_default_device(Direction::Capture)
-            .map_err(|err| err.to_string())?
-    } else {
-        enumerator
-            .get_device(device_id)
-            .map_err(|err| err.to_string())?
-    };
+    let device = saved_or_default(&enumerator, device_id, Direction::Capture)?;
     // Never listen to the virtual cable Boom-Box itself writes to.
     let device = if device
         .get_friendlyname()
@@ -2690,15 +2788,7 @@ fn capture_echo_ref(
 
 fn open_echo_ref(device_id: &str) -> Result<(AudioClient, AudioCaptureClient, wasapi::Handle), String> {
     let enumerator = DeviceEnumerator::new().map_err(|err| err.to_string())?;
-    let device = if device_id.is_empty() {
-        enumerator
-            .get_default_device(Direction::Render)
-            .map_err(|err| err.to_string())?
-    } else {
-        enumerator
-            .get_device(device_id)
-            .map_err(|err| err.to_string())?
-    };
+    let device = saved_or_default(&enumerator, device_id, Direction::Render)?;
     let mut client = device.get_iaudioclient().map_err(|err| err.to_string())?;
     let format = WaveFormat::new(32, 32, SampleType::Float, 48_000, 2, None);
     let mode = StreamMode::EventsShared {
@@ -3247,6 +3337,12 @@ fn set_status(shared: &Shared, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_starts_quietly_and_survives_spaces_in_the_path() {
+        let exe = std::path::Path::new(r"C:\Program Files\Boom Box\boom-box.exe");
+        assert_eq!(login_command(exe), r#""C:\Program Files\Boom Box\boom-box.exe" --background"#);
+    }
 
     #[test]
     fn audio_buffers_resize_for_partial_render_blocks() {

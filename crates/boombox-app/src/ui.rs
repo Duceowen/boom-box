@@ -78,8 +78,23 @@ impl BoomBoxApp {
         let path = boombox_config::config_path();
         let config = match Config::load_or_default(&path) {
             Ok(config) => config,
-            Err(err) => { log::error!("settings file: {err}"); Config::default() }
+            Err(err) => {
+                log::error!("settings file: {err}");
+                // Keep the person's file: the next save would replace it with defaults.
+                match Config::keep_unreadable(&path) {
+                    Some(copy) => log::error!("kept the unreadable settings as {}", copy.display()),
+                    None => log::error!("could not keep a copy of the unreadable settings"),
+                }
+                Config::default()
+            }
         };
+        // Keep the login entry current: an older one opened the window at
+        // every sign-in, and a moved install would leave it pointing nowhere.
+        if config.start_on_login {
+            if let Err(err) = boombox_backend::set_start_on_login(true) {
+                log::warn!("could not refresh the start-with-Windows entry: {err}");
+            }
+        }
         let themes = theme::load_themes();
         let mut i18n = I18n::load();
         if config.locale.is_empty() { i18n.set_locale(""); } else { i18n.set_locale(&config.locale); }
@@ -167,7 +182,7 @@ impl BoomBoxApp {
             Ok(profile) => {
                 self.config.mic.voice_profile = profile;
                 self.config.mic.voice_profile_invalid = false;
-                self.config.mic.voice.mode = VoiceMode::Target;
+                self.config.mic.voice.mode = VoiceMode::MyVoice;
                 self.enroll_error = None;
                 self.enroll_stage = EnrollStage::Result;
                 self.push();
@@ -818,9 +833,43 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
             ui.add_space(8.0);
             self.options_panel(ui, colors);
             ui.add_space(10.0);
+            ui.label(RichText::new(self.t("hp.title")).size(18.0).strong().color(colors.text));
+            ui.add_space(6.0);
+            self.headphone_panel(ui, colors);
+            ui.add_space(10.0);
             ui.label(RichText::new(self.t("section.mic")).size(18.0).strong().color(colors.text));
             ui.add_space(6.0);
             self.mic_panel(ui, colors);
+        });
+    }
+
+    /// What you hear: headset correction, bass, crossfeed. Headphones only;
+    /// the stream mix is left as it is.
+    fn headphone_panel(&mut self, ui: &mut Ui, colors: &Colors) {
+        use boombox_dsp::{BassMode, Crossfeed, HeadsetProfile};
+        Frame::new().fill(colors.bg_elevated).corner_radius(CornerRadius::same(12)).inner_margin(10.0).show(ui, |ui| {
+            let mut hp = self.config.headphones;
+            ui.horizontal(|ui| {
+                ui.label(self.t("hp.profile"));
+                egui::ComboBox::from_id_salt("hp-profile").selected_text(self.t(hp.profile.label_key())).show_ui(ui, |ui| {
+                    for choice in HeadsetProfile::all() { ui.selectable_value(&mut hp.profile, choice, self.t(choice.label_key())); }
+                });
+            });
+            ui.label(RichText::new(self.t("hp.profile.hint")).size(11.0).color(colors.text_muted));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(self.t("hp.bass"));
+                for choice in BassMode::all() { ui.selectable_value(&mut hp.bass, choice, self.t(choice.label_key())); }
+            });
+            ui.label(RichText::new(self.t("hp.bass.hint")).size(11.0).color(colors.text_muted));
+            ui.checkbox(&mut hp.loudness, self.t("hp.loudness"));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(self.t("hp.crossfeed"));
+                for choice in Crossfeed::all() { ui.selectable_value(&mut hp.crossfeed, choice, self.t(choice.label_key())); }
+            });
+            ui.label(RichText::new(self.t("hp.crossfeed.hint")).size(11.0).color(colors.text_muted));
+            if hp != self.config.headphones { self.config.headphones = hp; self.push(); }
         });
     }
 
@@ -959,13 +1008,19 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
         Frame::new().fill(colors.bg_elevated).corner_radius(CornerRadius::same(12)).inner_margin(10.0).show(ui, |ui| {
             ui.horizontal(|ui| { ui.label(RichText::new(self.t("mic.title")).strong().color(colors.mic)); meter(ui, self.levels[4], colors.mic, colors); if ui.button(self.t("eq")).clicked() { self.eq = Some(EqEdit { channel: None }); } });
             ui.horizontal(|ui| { ui.label(self.t("input")); self.device_combo(ui, false); });
-            ui.horizontal(|ui| { ui.label(self.t("mic.type")); let mut kind = self.config.mic.mic_type; let selected = self.t(kind.label_key()); egui::ComboBox::from_id_salt("mic-type").selected_text(selected).show_ui(ui, |ui| { for choice in MicType::all() { ui.selectable_value(&mut kind, choice, self.t(choice.label_key())); } }); if kind != self.config.mic.mic_type { self.config.mic.mic_type = kind; self.push(); } });
+            // Where the cleaned microphone goes. Without it Discord hears nothing
+            // from the cable, so it sits next to the input, not only in Settings.
+            #[cfg(windows)] { let label = self.t("windows.mic_cable"); let none = self.t("windows.mic_cable.none"); self.endpoint_combo(ui, "mic-panel-cable", &label, &none, false); }
+            // Two modes: the microphone as it is, or only your voice.
             let mut mode = self.config.mic.voice.mode;
-            ui.horizontal_wrapped(|ui| { for choice in VoiceMode::all() { if ui.selectable_value(&mut mode, choice, self.t(choice.label_key())).clicked() { self.config.mic.voice.mode = mode; self.push(); } } });
-            if self.config.mic.voice.mode == VoiceMode::Target {
+            ui.horizontal(|ui| { for choice in VoiceMode::all() { if ui.selectable_value(&mut mode, choice, self.t(choice.label_key())).clicked() { self.config.mic.voice.mode = mode; self.push(); } } });
+            let my_voice = self.config.mic.voice.mode == VoiceMode::MyVoice;
+            let hint = if my_voice { "mic.hint.my_voice" } else { "mic.hint.microphone" };
+            ui.label(RichText::new(self.t(hint)).size(11.0).color(colors.text_muted));
+            if my_voice {
                 ui.horizontal(|ui| {
                     let enrolled = !self.config.mic.voice_profile.is_empty();
-                    if ui.button("Enroll my voice (guided)").clicked() && self.session.is_some() {
+                    if ui.button(self.t("mic.target.enroll")).clicked() && self.session.is_some() {
                         self.enroll_open = true;
                         self.enroll_stage = EnrollStage::Intro;
                         self.enroll_countdown = None;
@@ -977,25 +1032,32 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                         self.push();
                     }
                     let status = if self.config.mic.voice_profile_invalid {
-                        "Saved profile needs repair — run guided enrollment.".to_string()
+                        self.t("mic.target.repair")
                     } else if !enrolled {
-                        "Not enrolled yet. Isolate is used until you enroll your voice.".to_string()
+                        self.t("mic.target.none")
                     } else if self.snap.target_status.is_empty() {
-                        "Voice profile ready.".to_string()
+                        self.t("mic.target.ready")
                     } else {
                         self.snap.target_status.clone()
                     };
                     ui.label(RichText::new(status).size(12.0).color(colors.text_muted));
                 });
-                ui.label(RichText::new("My voice keeps only speech matching your enrolled voice. It adds about a quarter of a second of delay. Your profile stays on this computer.").size(11.0).color(colors.text_muted));
+            } else {
+                let mut denoise = self.config.mic.voice.denoise;
+                if ui.checkbox(&mut denoise, self.t("mic.denoise")).on_hover_text(self.t("mic.denoise.hint")).changed() { self.config.mic.voice.denoise = denoise; self.push(); }
             }
-            ui.horizontal(|ui| { ui.label(self.t("mic.strength")); let mut strength = self.config.mic.voice.strength; if ui.add(Slider::new(&mut strength, 0.0..=1.0)).changed() { self.config.mic.voice.strength = strength; self.push(); } });
+            if my_voice || self.config.mic.voice.denoise {
+                ui.horizontal(|ui| { ui.label(self.t("mic.strength")); let mut strength = self.config.mic.voice.strength; if ui.add(Slider::new(&mut strength, 0.0..=1.0)).changed() { self.config.mic.voice.strength = strength; self.push(); } });
+            }
             ui.horizontal(|ui| { ui.label(self.t("mic.input_gain")).on_hover_text(self.t("mic.input_gain.hint")); let mut boost = self.config.mic.input_gain_db; if ui.add(Slider::new(&mut boost, 0.0..=30.0).suffix(" dB")).on_hover_text(self.t("mic.input_gain.hint")).changed() { self.config.mic.input_gain_db = boost; self.push(); } });
-            ui.horizontal(|ui| { ui.label(self.t("mic.highpass_hz")).on_hover_text(self.t("mic.highpass_hz.hint")); let mut hz = self.config.mic.highpass_hz; if ui.add(Slider::new(&mut hz, 40.0..=200.0).suffix(" Hz")).on_hover_text(self.t("mic.highpass_hz.hint")).changed() { self.config.mic.highpass_hz = hz; self.push(); } });
-            let mut proximity = self.config.mic.proximity_boost; if ui.checkbox(&mut proximity, self.t("mic.proximity")).on_hover_text(self.t("mic.proximity.hint")).changed() { self.config.mic.proximity_boost = proximity; self.push(); }
-            let mut auto_level = self.config.mic.auto_level; if ui.checkbox(&mut auto_level, self.t("mic.auto_level")).on_hover_text(self.t("mic.auto_level.hint")).changed() { self.config.mic.auto_level = auto_level; self.push(); }
-            let mut gate = self.config.mic.gate.enabled; if ui.checkbox(&mut gate, self.t("mic.gate")).changed() { self.config.mic.gate.enabled = gate; self.push(); }
-            let mut comp = self.config.mic.compressor.enabled; if ui.checkbox(&mut comp, self.t("mic.compressor")).changed() { self.config.mic.compressor.enabled = comp; self.push(); }
+            egui::CollapsingHeader::new(self.t("mic.advanced")).id_salt("mic-advanced").default_open(false).show(ui, |ui| {
+                ui.horizontal(|ui| { ui.label(self.t("mic.type")); let mut kind = self.config.mic.mic_type; let selected = self.t(kind.label_key()); egui::ComboBox::from_id_salt("mic-type").selected_text(selected).show_ui(ui, |ui| { for choice in MicType::all() { ui.selectable_value(&mut kind, choice, self.t(choice.label_key())); } }); if kind != self.config.mic.mic_type { self.config.mic.mic_type = kind; self.push(); } });
+                ui.horizontal(|ui| { ui.label(self.t("mic.highpass_hz")).on_hover_text(self.t("mic.highpass_hz.hint")); let mut hz = self.config.mic.highpass_hz; if ui.add(Slider::new(&mut hz, 40.0..=200.0).suffix(" Hz")).on_hover_text(self.t("mic.highpass_hz.hint")).changed() { self.config.mic.highpass_hz = hz; self.push(); } });
+                let mut proximity = self.config.mic.proximity_boost; if ui.checkbox(&mut proximity, self.t("mic.proximity")).on_hover_text(self.t("mic.proximity.hint")).changed() { self.config.mic.proximity_boost = proximity; self.push(); }
+                let mut auto_level = self.config.mic.auto_level; if ui.checkbox(&mut auto_level, self.t("mic.auto_level")).on_hover_text(self.t("mic.auto_level.hint")).changed() { self.config.mic.auto_level = auto_level; self.push(); }
+                let mut gate = self.config.mic.gate.enabled; if ui.checkbox(&mut gate, self.t("mic.gate")).changed() { self.config.mic.gate.enabled = gate; self.push(); }
+                let mut comp = self.config.mic.compressor.enabled; if ui.checkbox(&mut comp, self.t("mic.compressor")).changed() { self.config.mic.compressor.enabled = comp; self.push(); }
+            });
         });
     }
 
@@ -1216,7 +1278,16 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
         let mut choice = current.clone();
         ui.radio_value(&mut choice, "app".to_string(), self.t("mic.who.app").replace("{app}", &app_name));
         ui.radio_value(&mut choice, "boombox".to_string(), self.t("mic.who.boombox"));
-        if choice != current { self.config.set_mic_cleaner(&app.match_key, &app_name, &choice); if choice == "boombox" && self.config.mic.voice.mode == boombox_dsp::VoiceMode::Off { self.config.mic.voice.mode = boombox_dsp::VoiceMode::Light; self.config.mic.compressor = boombox_dsp::CompressorParams::clean(); self.config.mic.highpass = true; } self.push(); }
+        if choice != current {
+            self.config.set_mic_cleaner(&app.match_key, &app_name, &choice);
+            if choice == "boombox" && self.config.mic.voice.mode == VoiceMode::Microphone && !self.config.mic.voice.denoise { self.config.mic.voice.denoise = true; self.config.mic.compressor = boombox_dsp::CompressorParams::clean(); self.config.mic.highpass = true; }
+            // The app will listen to the cable, so make sure Boom-Box writes to it.
+            #[cfg(windows)]
+            if choice == "boombox" && !self.snap.outputs.iter().any(|d| d.name == self.config.windows_mic_cable) {
+                if let Some(cable) = self.snap.outputs.iter().find(|d| boombox_backend::looks_like_user_cable(&d.description)) { self.config.windows_mic_cable = cable.name.clone(); }
+            }
+            self.push();
+        }
         if choice == "boombox" { let steps = self.t(mic_steps_key(&app.match_key)); ui.label(RichText::new(steps.clone()).size(13.0).color(colors.text)); ui.horizontal(|ui| { if ui.button(self.t("mic.copy")).clicked() { ui.ctx().copy_text(steps); } }); let status = self.mic_check_line(app); ui.label(RichText::new(status.1).color(if status.0 { colors.ok } else { colors.warning })); }
     }
 

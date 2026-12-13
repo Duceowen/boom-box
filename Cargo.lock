@@ -321,14 +321,13 @@ name = "boombox-dsp"
 version = "0.4.4"
 dependencies = [
  "dfn3_rs",
- "hush-vani",
- "log",
  "nnnoiseless",
  "ort",
  "realfft",
  "rtrb",
  "rustfft",
  "serde",
+ "serde_json",
  "signalsmith-stretch",
 ]
 
@@ -1599,15 +1598,6 @@ name = "hexf-parse"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
-
-[[package]]
-name = "hush-vani"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bcb7303480f6105ed3a404dad425ecd3aaab751017923d98e9cc975b5aa64831"
-dependencies = [
- "rustfft",
-]
 
 [[package]]
 name = "icu_collections"

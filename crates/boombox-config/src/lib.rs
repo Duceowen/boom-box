@@ -11,11 +11,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use boombox_dsp::{CompressorParams, EqBand, EqSettings, GateParams, VoiceParams, MAX_BANDS};
+use boombox_dsp::{CompressorParams, EqBand, EqSettings, GateParams, HeadphoneParams, VoiceParams, MAX_BANDS};
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 
-pub const CONFIG_VERSION: u32 = 6;
+pub const CONFIG_VERSION: u32 = 7;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -356,6 +356,9 @@ pub struct Config {
     pub channels: [ChannelConfig; 4],
     pub pins: Vec<Pin>,
     pub mic: MicConfig,
+    /// Headset correction, bass control and crossfeed for what you hear.
+    #[serde(default)]
+    pub headphones: HeadphoneParams,
 }
 
 fn deserialize_channels<'de, D>(deserializer: D) -> Result<[ChannelConfig; 4], D::Error>
@@ -418,6 +421,7 @@ impl Default for Config {
             },
             pins: Vec::new(),
             mic: MicConfig::default(),
+            headphones: HeadphoneParams::default(),
         }
     }
 }
@@ -472,9 +476,12 @@ impl Config {
         self.mic.voice.target_threshold = self.mic.voice.target_threshold.clamp(0.2, 0.8);
         let had_profile = !self.mic.voice_profile.is_empty();
         self.mic.voice_profile.retain(|value| value.is_finite());
-        // 256 numbers of voiceprint, optionally followed by three seconds of
-        // voice (48,000 samples) for Voice Lock.
-        if self.mic.voice_profile.len() != 256 && self.mic.voice_profile.len() != 256 + 48_000 {
+        // 256 numbers of voiceprint. Older profiles were followed by three
+        // seconds of voice (48,000 samples) for Voice Lock, which is gone.
+        if self.mic.voice_profile.len() == 256 + 48_000 {
+            self.mic.voice_profile.truncate(256);
+        }
+        if self.mic.voice_profile.len() != 256 {
             // Keep the saved data instead of deleting it. The UI marks it as
             // needing repair, and enrollment can replace it later.
             self.mic.voice_profile_invalid = had_profile;
@@ -518,12 +525,21 @@ impl Config {
             path: path.to_path_buf(),
             source,
         })?;
-        let mut cfg: Config = serde_json::from_str(&text).map_err(|source| ConfigError::Parse {
+        let parse_error = |source| ConfigError::Parse {
             path: path.to_path_buf(),
             source,
-        })?;
-        if cfg.version < 2 && cfg.mic.voice.mode == boombox_dsp::VoiceMode::Light {
-            cfg.mic.voice.mode = boombox_dsp::VoiceMode::Off;
+        };
+        let value: serde_json::Value = serde_json::from_str(&text).map_err(parse_error)?;
+        // Before version 7 there were five mic modes. They load as the two
+        // that remain; "light" was Microphone with noise reduction on.
+        let old_mode = value
+            .pointer("/mic/voice/mode")
+            .and_then(|mode| mode.as_str())
+            .map(str::to_owned);
+        let mut cfg: Config = serde_json::from_value(value).map_err(parse_error)?;
+        if cfg.version < 7 {
+            // Version 1 files stored Light as the default, which meant "off".
+            cfg.mic.voice.denoise = cfg.version >= 2 && old_mode.as_deref() == Some("light");
         }
         if cfg.version < 3 {
             cfg.mic.eq = EqSettings::flat();
@@ -542,6 +558,18 @@ impl Config {
         }
         cfg.sanitize();
         Ok(cfg)
+    }
+
+    /// Called when the settings file could not be read: copies it aside as
+    /// `config.unreadable-<seconds>.json` before the app runs on defaults, so
+    /// the next save cannot destroy the person's settings. Returns the copy.
+    pub fn keep_unreadable(path: &Path) -> Option<PathBuf> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let copy = path.with_file_name(format!("config.unreadable-{stamp}.json"));
+        fs::copy(path, &copy).ok().map(|_| copy)
     }
 
     /// Missing file means "use the defaults". A file that exists but is not
@@ -1501,6 +1529,21 @@ mod tests {
         let broken = dir.path().join("broken.json");
         fs::write(&broken, "{ this is not json").unwrap();
         assert!(Config::load_or_default(&broken).is_err());
+        let copy = Config::keep_unreadable(&broken).expect("a copy");
+        assert_eq!(fs::read_to_string(copy).unwrap(), "{ this is not json");
+    }
+
+    #[test]
+    fn the_a50x_profile_name_loads_both_ways_and_saves_one_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        for name in ["astro_a50x", "astro_a50_x"] {
+            fs::write(&path, format!(r#"{{ "headphones": {{ "profile": "{name}" }} }}"#)).unwrap();
+            let loaded = Config::load(&path).unwrap();
+            assert_eq!(loaded.headphones.profile, boombox_dsp::HeadsetProfile::AstroA50X);
+            loaded.save(&path).unwrap();
+            assert!(fs::read_to_string(&path).unwrap().contains("\"astro_a50x\""));
+        }
     }
 
     #[test]
@@ -1569,7 +1612,8 @@ mod tests {
     #[test]
     fn voice_settings_are_lightweight_by_default_and_sanitized() {
         let mut config = Config::default();
-        assert_eq!(config.mic.voice.mode, boombox_dsp::VoiceMode::Off);
+        assert_eq!(config.mic.voice.mode, boombox_dsp::VoiceMode::Microphone);
+        assert!(!config.mic.voice.denoise);
         assert_eq!(config.mic.voice.pitch_semitones, 0.0);
         assert_eq!(config.mic.voice.formant_semitones, 0.0);
         assert_eq!(config.mic.voice.pitch_mix, 1.0);
@@ -1730,7 +1774,35 @@ mod tests {
         .unwrap();
         let loaded = Config::load(&path).unwrap();
         assert_eq!(loaded.version, CONFIG_VERSION);
-        assert_eq!(loaded.mic.voice.mode, boombox_dsp::VoiceMode::Off);
+        assert_eq!(loaded.mic.voice.mode, boombox_dsp::VoiceMode::Microphone);
+        assert!(!loaded.mic.voice.denoise);
+    }
+
+    #[test]
+    fn the_five_old_mic_modes_load_as_the_two_new_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let cases = [
+            ("off", boombox_dsp::VoiceMode::Microphone, false),
+            ("light", boombox_dsp::VoiceMode::Microphone, true),
+            ("strong", boombox_dsp::VoiceMode::MyVoice, false),
+            ("isolate", boombox_dsp::VoiceMode::MyVoice, false),
+            ("target", boombox_dsp::VoiceMode::MyVoice, false),
+        ];
+        for (old, mode, denoise) in cases {
+            fs::write(
+                &path,
+                format!(r#"{{ "version": 6, "mic": {{ "voice": {{ "mode": "{old}" }} }} }}"#),
+            )
+            .unwrap();
+            let loaded = Config::load(&path).unwrap();
+            assert_eq!(loaded.mic.voice.mode, mode, "{old}");
+            assert_eq!(loaded.mic.voice.denoise, denoise, "{old}");
+            loaded.save(&path).unwrap();
+            let again = Config::load(&path).unwrap();
+            assert_eq!(again.mic.voice.mode, mode, "{old} after a save");
+            assert_eq!(again.mic.voice.denoise, denoise, "{old} after a save");
+        }
     }
 
     #[test]

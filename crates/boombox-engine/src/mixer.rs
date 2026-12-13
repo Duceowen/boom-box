@@ -85,6 +85,7 @@ pub struct DspParams {
     pub stream_mix: bool,
     pub channels: [ChannelDsp; 4],
     pub mic: MicDsp,
+    pub headphones: boombox_dsp::HeadphoneParams,
 }
 
 impl DspParams {
@@ -129,6 +130,7 @@ impl DspParams {
                 proximity_boost: config.mic.proximity_boost,
                 auto_level: config.mic.auto_level,
             },
+            headphones: config.headphones,
         }
     }
 }
@@ -193,11 +195,7 @@ struct MicChain {
     target: TargetVoiceGate,
     gate: Gate,
     compressor: Compressor,
-    leveler: Leveler,
     pregain: PreGain,
-    expander: boombox_dsp::AdaptiveExpander,
-    /// Dips the sound for a few ms when a key click lands.
-    declick: boombox_dsp::Declick,
     /// Keeps the boosted voice from overloading the cleaner on loud words.
     pre_limit: f32,
     eq: StereoEq,
@@ -285,46 +283,12 @@ impl PreGain {
     }
 }
 
-/// Slow makeup so a noise model cannot leave the voice tiny.
-/// Boost is capped. It freezes while the gate is closed, so it does not
-/// turn the room back up.
-struct Leveler {
-    env: f32,
-    gain: f32,
-    follow: f32,
-    glide: f32,
-}
-
-impl Leveler {
-    fn new(sample_rate: f32) -> Self {
-        Self {
-            env: 0.0,
-            gain: 1.0,
-            follow: smooth_coeff(0.20, sample_rate),
-            glide: smooth_coeff(0.40, sample_rate),
-        }
-    }
-
-    fn gain_for(&mut self, level: f32, active: bool) -> f32 {
-        if active && level > 0.01 {
-            self.env += (level - self.env) * self.follow;
-            if self.env > 1.0e-4 {
-                // About -16 dBFS, and never more than +15 dB. It only follows
-                // sound above -40 dBFS, so breathing and room noise are not
-                // lifted along with the voice.
-                let desired = (0.16 / self.env).clamp(0.7, db_to_lin(15.0));
-                self.gain += (desired - self.gain) * self.glide;
-            }
-        }
-        self.gain
-    }
-}
-
 pub struct Mixer {
     strips: [ChannelStrip; 4],
     auto: [AutoLeveler; 4],
     mic: MicChain,
     scratch: Vec<f32>,
+    headphone: boombox_dsp::HeadphoneChain,
     gain_coeff: f32,
     tone_incr: f32,
     /// Envelope of the Chat input, so a pause between words does not pump.
@@ -358,11 +322,8 @@ impl Mixer {
                 target: TargetVoiceGate::new(),
                 gate: Gate::new(SAMPLE_RATE),
                 compressor: Compressor::new(SAMPLE_RATE),
-                leveler: Leveler::new(SAMPLE_RATE),
                 pregain: PreGain::new(SAMPLE_RATE),
-                expander: boombox_dsp::AdaptiveExpander::new(SAMPLE_RATE),
-            declick: boombox_dsp::Declick::new(SAMPLE_RATE),
-            pre_limit: 1.0,
+                pre_limit: 1.0,
                 eq: StereoEq::new(SAMPLE_RATE),
                 highpass: boombox_dsp::Biquad::identity(),
                 highpass2: boombox_dsp::Biquad::identity(),
@@ -376,6 +337,7 @@ impl Mixer {
                 cleaned: vec![0.0; frames],
             },
             scratch: vec![0.0; frames * 2],
+            headphone: boombox_dsp::HeadphoneChain::new(SAMPLE_RATE),
             // About 10 ms to glide to a new volume, so a slider does not click.
             gain_coeff: smooth_coeff(0.010, SAMPLE_RATE),
             tone_incr: 2.0 * std::f32::consts::PI * 440.0 / SAMPLE_RATE,
@@ -613,38 +575,35 @@ impl Mixer {
             }
         }
 
-        // The gate listens to the raw microphone. A noise model has its own
-        // attenuation; keying the gate from the model output was closing on speech.
-        let gate_params = if params.mic.voice.mode == boombox_dsp::VoiceMode::Off {
-            params.mic.gate
-        } else {
-            // Hold for 200 ms or more so a word is never clipped at its tail.
+        // A noise model is running in My Voice, or in Microphone with noise
+        // reduction on.
+        let cleaning = params.mic.voice.mode == boombox_dsp::VoiceMode::MyVoice
+            || params.mic.voice.denoise;
+        let gate_params = if cleaning {
+            // The model already removes most of the room, so the gate only
+            // trims what is left, and holds 200 ms so a word's tail is kept.
             let mut mild = params.mic.gate.mild_with_model();
             mild.hold_ms = mild.hold_ms.max(200.0);
             mild
+        } else {
+            params.mic.gate
         };
         self.mic.gate.set(&gate_params, SAMPLE_RATE);
         self.mic.compressor.set(&params.mic.compressor, SAMPLE_RATE);
         self.mic.target.set(&params.mic.voice);
-        // My Voice cleans with Strong first, then the voice match decides.
-        let mut cleaner_params = params.mic.voice.clone();
-        if cleaner_params.mode == boombox_dsp::VoiceMode::Target {
-            cleaner_params.mode = boombox_dsp::VoiceMode::Strong;
+        // The voiceprint must be learned from the same cleaned audio My voice
+        // will compare it with, whichever mode enrollment was started from.
+        let mut cleaner = params.mic.voice;
+        if self.mic.target.enrollment_info().active {
+            cleaner.mode = boombox_dsp::VoiceMode::MyVoice;
         }
-        self.mic.voice.set(&cleaner_params);
+        self.mic.voice.set(&cleaner);
         self.mic.eq.set(&params.mic.eq, SAMPLE_RATE);
         let mic_target = if params.mic.muted {
             0.0
         } else {
             params.mic.volume
         };
-        let level_voice = matches!(
-            params.mic.voice.mode,
-            boombox_dsp::VoiceMode::Light
-                | boombox_dsp::VoiceMode::Strong
-                | boombox_dsp::VoiceMode::Isolate
-                | boombox_dsp::VoiceMode::Target
-        );
         if params.mic.highpass != self.mic.highpass_on
             || (params.mic.highpass && (params.mic.highpass_hz - self.mic.highpass_hz).abs() > 0.5)
         {
@@ -684,8 +643,6 @@ impl Mixer {
                 boombox_dsp::Biquad::identity()
             };
         }
-        let cleaning = params.mic.voice.mode != boombox_dsp::VoiceMode::Off;
-
         for frame in 0..frames {
             let i = frame * 2;
             // Mono sum. See the module note.
@@ -693,7 +650,8 @@ impl Mixer {
             let raw = self.mic.proximity.process(self.mic.highpass2.process(self.mic.highpass.process(mono)))
                 * params.mic.input_gain;
             peaks.mic_in = peaks.mic_in.max(raw.abs());
-            // Cleaning modes get a quiet microphone lifted first. Off stays untouched.
+            // A quiet microphone is lifted before a model runs. Without a
+            // model it is left untouched unless auto-level is on.
             let lift = if cleaning || params.mic.auto_level {
                 self.mic.pregain.gain_for(raw.abs())
             } else {
@@ -712,19 +670,17 @@ impl Mixer {
             &self.mic.mono[..frames],
             &mut self.mic.cleaned[..frames],
         );
+        // My Voice: turns the microphone down while a different voice is
+        // talking. No delay; elsewhere it passes the audio through.
         self.mic
             .target
             .process(&self.mic.cleaned[..frames], &mut self.mic.targeted[..frames]);
-        // Voice Lock has already isolated the voice and gated everyone else,
-        // so the older cleaners stay out of its way.
-        let _lock_on = self.mic.target.lock_active();
-        self.mic.cleaned[..frames].copy_from_slice(&self.mic.targeted[..frames]);
 
         for frame in 0..frames {
             let i = frame * 2;
-            let cleaned = self.mic.cleaned[frame];
-            // With a cleaner on, the gate listens to the cleaned voice so room noise
-            // and other people cannot hold it open. Off listens to the raw mic.
+            let cleaned = self.mic.targeted[frame];
+            // With a model on, the gate listens to the cleaned voice so room
+            // noise cannot hold it open. Without one it listens to the raw mic.
             let sidechain = if cleaning {
                 cleaned.abs()
             } else {
@@ -734,30 +690,10 @@ impl Mixer {
             // Compressor follows the cleaned voice, not the raw room, so it does
             // not stack a second cut on top of the model.
             let comp = self.mic.compressor.gain_for(cleaned.abs());
-            // Isolating modes learn the voice level and turn down breathing,
-            // key clicks and quiet room sound well under it (10 ms look-ahead).
-            let cleaned = if matches!(
-                    params.mic.voice.mode,
-                    boombox_dsp::VoiceMode::Strong
-                        | boombox_dsp::VoiceMode::Isolate
-                        | boombox_dsp::VoiceMode::Target
-                )
-            {
-                let leveled = self.mic.expander.process(cleaned, params.mic.voice.strength);
-                // Off until it is tuned on real typing. It fluttered the voice.
-                let _ = &mut self.mic.declick;
-                leveled
-            } else {
-                cleaned
-            };
-            // The pre-gain already sets the level. A second leveler on top made
-            // whispers as loud as speech, so it is not applied.
-            let _ = level_voice;
-            let leveled = 1.0f32;
-            let (left, right) = self.mic.eq.process_pair(
-                cleaned * gate * comp * leveled,
-                cleaned * gate * comp * leveled,
-            );
+            let (left, right) = self
+                .mic
+                .eq
+                .process_pair(cleaned * gate * comp, cleaned * gate * comp);
             self.mic.gain += (mic_target - self.mic.gain) * self.gain_coeff;
             let left = safety_limit(left * self.mic.gain);
             let right = safety_limit(right * self.mic.gain);
@@ -769,11 +705,19 @@ impl Mixer {
         if !params.stream_mix {
             stream.fill(0.0);
         }
-        // The makeup lives on the headphone bus so a boost never reaches the
-        // capture mix, where it would just eat headroom. The limiter bends
-        // toward the ceiling instead of clipping.
+        // Headphones only: headset correction, bass control and crossfeed,
+        // then the makeup, then a look-ahead limiter that turns peaks down
+        // 1.5 ms before they arrive instead of bending the waveform. The
+        // stream bus gets none of it, so a capture hears the plain mix.
+        self.headphone.set(&params.headphones, params.master);
+        self.headphone.shape(headphones);
         for sample in headphones.iter_mut() {
-            *sample = soft_limit(*sample * MASTER_MAKEUP, HEADPHONE_CEILING);
+            *sample *= MASTER_MAKEUP;
+        }
+        self.headphone.limit(headphones, HEADPHONE_CEILING);
+        for sample in headphones.iter_mut() {
+            // Backstop only; the limiter has already held the ceiling.
+            *sample = soft_limit(*sample, HEADPHONE_CEILING);
             peaks.headphones = peaks.headphones.max(sample.abs());
         }
         for sample in stream.iter_mut() {
@@ -854,7 +798,8 @@ mod tests {
             channel.background_mode = false;
         }
         config.mic.gate.enabled = false;
-        config.mic.voice.mode = VoiceMode::Off;
+        config.mic.voice.mode = VoiceMode::Microphone;
+        config.mic.voice.denoise = false;
         config.mic.voice.strength = 0.0;
         config.mic.compressor = CompressorParams {
             enabled: false,
@@ -864,8 +809,19 @@ mod tests {
         config.mic.eq = EqSettings::bypassed();
         config.mic.highpass = false;
         config.mic.volume = 1.0;
+        // These tests check the fader math. The headphone shaping has its
+        // own tests in boombox-dsp; here it stays neutral.
+        config.headphones = boombox_dsp::HeadphoneParams {
+            profile: boombox_dsp::HeadsetProfile::Off,
+            bass: boombox_dsp::BassMode::Natural,
+            loudness: false,
+            crossfeed: boombox_dsp::Crossfeed::Off,
+        };
         DspParams::from_config(&config)
     }
+
+    /// Where a headphone sample comes out, after the limiter's look-ahead.
+    const LOOK: usize = boombox_dsp::LIMITER_LOOKAHEAD * 2;
 
     fn constant(value: f32, frames: usize) -> Vec<f32> {
         vec![value; frames * 2]
@@ -923,7 +879,8 @@ mod tests {
         let zero = constant(0.0, BLOCK_FRAMES);
         let (hp, stream, _) = run(&mut mixer, &params, [&game, &chat, &zero, &zero], &zero);
         // Headphones get the 1.25 master makeup. The stream does not.
-        assert!((rms(&hp) - 0.25).abs() < 0.01, "headphones rms {}", rms(&hp));
+        let heard = &hp[LOOK..];
+        assert!((rms(heard) - 0.25).abs() < 0.01, "headphones rms {}", rms(heard));
         assert!(
             (rms(&stream) - 0.2).abs() < 0.01,
             "stream rms {}",
@@ -1035,10 +992,10 @@ mod tests {
         let (hp, _, _) = run(&mut mixer, &params, [&zero, &chat, &zero, &zero], &zero);
         // 0.5 x 1.25 master makeup.
         assert!(
-            hp[0] > 0.55 && hp[10] > 0.55,
+            hp[LOOK] > 0.55 && hp[LOOK + 10] > 0.55,
             "chat fade ate the burst: first={}, tenth={}",
-            hp[0],
-            hp[10]
+            hp[LOOK],
+            hp[LOOK + 10]
         );
         assert!(
             hp.iter().all(|sample| sample.abs() <= 0.65),
@@ -1053,9 +1010,9 @@ mod tests {
             &zero,
         );
         assert!(
-            game_hp[0] < 0.05,
+            game_hp[LOOK] < 0.05,
             "game still glides, but the first sample was {}",
-            game_hp[0]
+            game_hp[LOOK]
         );
     }
 

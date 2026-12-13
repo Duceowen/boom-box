@@ -15,23 +15,39 @@ On Linux, with PipeWire and its Pulse compatibility service:
 - A balance slider between Game and Chat. At the middle both are full. Toward Game, Chat gets quieter, and the other way around. Media and Aux stay put. By default the balance does not affect the capture mix.
 - Output and microphone pickers.
 - A microphone chain: a local voice cleaner, a noise gate, a compressor, and an equalizer. The cleaned signal is exposed as **Boom-Box Microphone**. The mixed channels are also exposed as **Boom-Box Stream Mix**, and each channel has a feed a capture tool can record on its own.
-- Opens from a login entry, if you turn that on. Settings live in one JSON file.
+- Starts with Windows or at login, if you turn that on. It starts in the tray, without opening the window. Settings live in one JSON file.
 
-On Windows the same window builds and the same settings file works. Boom-Box captures each managed program, runs the mixer, and plays the result to the headphones you select. It does not create new devices. A second, untreated copy of a program can still be heard unless you mute it in the window or move it onto a virtual cable you installed yourself. A microphone other programs can select needs that same kind of cable. Details, including what was not run on a Windows machine here, are in [docs/WINDOWS-AUDIO.md](docs/WINDOWS-AUDIO.md).
+On Windows the same window builds and the same settings file works. Boom-Box captures each managed program, runs the mixer, and plays the result to the headphones you select. It does not create new devices. A second, untreated copy of a program can still be heard unless you move it onto a silent playback device you installed yourself ("Move apps to"; Voicemeeter's input works) or mute it in the window. On some Windows builds muting also silences the copy Boom-Box captures, so moving is the reliable choice. A microphone other programs can select needs that same kind of cable. Details, including what was not run on a Windows machine here, are in [docs/WINDOWS-AUDIO.md](docs/WINDOWS-AUDIO.md).
 
 ## Voice cleaning
 
-Three offline choices, all with the weights inside the program:
+Two modes, both offline:
 
-| Mode | Model | What it is good at | Delay | Cost |
-| --- | --- | --- | --- | --- |
-| Light | RNNoise (`nnnoiseless`) | Fans, hiss, keyboard noise | about 20 ms | well under real time; a small slice of one core |
-| Strong | DeepFilterNet3 (`dfn3_rs`) | Televisions, clatter, messy rooms | about 40 ms | higher, still meant to run on CPU |
-| Isolate | Hush (`hush-vani`) | Those, and quieter voices behind you | about 20 ms | the model runs at 16 kHz and is resampled |
+| Mode | What it does | Delay |
+| --- | --- | --- |
+| Microphone | Your microphone as it is. Optional light noise reduction (RNNoise, `nnnoiseless`) for fans, hiss and keyboards. | none, or about 20 ms with noise reduction |
+| My voice | Removes room noise (DeepFilterNet3, `dfn3_rs`), then turns the mic down while a voice that is not yours is talking. | about 40 ms |
 
-Isolate does not try to guess who a person is. A voice as loud as yours, in the same microphone, still comes through. Strength is a wet/dry control (or, for the heavier models, how deep the cut is allowed to go).
+My voice needs a short enrollment. Your voiceprint stays on this computer. It never holds your audio back: it plays at once, and it fades the mic down once the voice it has heard over the last half second has looked like someone else's twice in a row. A single odd check does not mute you. The trade-off is that when someone else starts talking after a pause, roughly the first half second of them gets through.
 
-A debug build of Light mode processes one second of audio in under a second. Release builds are faster. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the chain and the numbers we remeasure.
+## Headphone sound
+
+The headphone mix has its own short chain, under **Settings → Headphone sound**. Nothing in it adds reverb or echo.
+
+- **Headset correction.** Evens out a headset's measured peaks and dips. The one profile so far is the Astro A50 X, from AutoEq's published measurement.
+- **Bass.** Natural leaves it alone. Controlled (the default) and Tight turn down only the biggest low hits, so the bass keeps its body without booming.
+- **Fuller bass at low volume.** As the master fader comes down, a little bass comes back, because ears hear less of it when it is quiet.
+- **Crossfeed.** Lets a little of each side into the other at low frequencies, so hard-panned sound is less tiring. Anything already in the middle is left exactly as it is.
+
+A look-ahead limiter at the end turns peaks down 1.5 ms before they arrive instead of clipping them. The stream mix and the virtual microphone do not go through this chain.
+
+Strength is how deep the noise model is allowed to cut. To measure the delay of each mode through the real mixer:
+
+```bash
+cargo run --release -p boombox-engine --example mic_delay
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the chain.
 
 ## Themes and languages
 
@@ -109,7 +125,7 @@ GPL-3.0-or-later, not GPL-3.0-only.
 
 The Free Software Foundation's advice for a new program is to offer version 3 or any later version. "Or later" does not relax today's terms: anyone who takes the code still has to follow GPL-3 until they choose a later version that the grant already allows. It avoids a relicensing campaign if a future GPL revision is the one a combined work needs.
 
-GPL-3.0-only would also be legal here. It was not the better fit, because several dependencies are Apache-2.0 (the Hush weights, and a large part of the Rust stack). Apache-2.0 combines with GPL-3 and does not combine with GPL-2-only. Offering "or later" matches that floor and leaves room for a later GPL. It does not let anyone drop the copyleft under the terms that apply today.
+GPL-3.0-only would also be legal here. It was not the better fit, because several dependencies are Apache-2.0 (a large part of the Rust stack). Apache-2.0 combines with GPL-3 and does not combine with GPL-2-only. Offering "or later" matches that floor and leaves room for a later GPL. It does not let anyone drop the copyleft under the terms that apply today.
 
 `Cargo.toml` sets `license = "GPL-3.0-or-later"` and `publish = false`, so crates.io will not take the crates by accident. Third-party licenses are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 

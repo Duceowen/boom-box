@@ -51,11 +51,27 @@ pub struct CaptureCandidate {
 // 256 frames is ~5.3 ms; the drift controller below still absorbs small clock
 // differences between the capture and render devices.
 const CLOCK_TARGET_FRAMES: usize = 256;
+/// App audio cushion, counted before a 480-frame read. It starts where a
+/// bursty virtual device was measured to settle (25 ms left after a read),
+/// may shrink to 15 ms for an app that sends evenly, and grows to 45 ms.
+pub const APP_CUSHION_FRAMES: usize = 1_680;
+pub const APP_CUSHION_MIN_FRAMES: usize = 1_200;
+pub const APP_CUSHION_MAX_FRAMES: usize = 2_640;
+/// Above twice the target, the excess is dropped (see `read`).
+#[cfg(test)]
 const CLOCK_HIGH_WATER_FRAMES: usize = CLOCK_TARGET_FRAMES * 2;
 const CLOCK_TAIL_FRAMES: u32 = 480;
 const CLOCK_REPRIME_FRAMES: usize = 96;
 const CLOCK_MAX_DRIFT: f64 = 0.005;
-const CLOCK_DRIFT_GAIN: f64 = 0.0025;
+/// The speed follows a smoothed cushion level (about a quarter second, so the
+/// 10 ms packet steps do not wobble it), in two parts: a quick part, where a
+/// cushion half empty asks for half the allowed correction, and a learned part
+/// that keeps a steady drift. The old controller had only a slow quick part
+/// and never asked for more than 0.25%; an app 1.7% slow kept running it dry,
+/// and each refill made the cushion look full again: crackle.
+const CLOCK_LEVEL_SMOOTHING: f64 = 0.02;
+const CLOCK_QUICK: f64 = 1.0;
+const CLOCK_LEARN: f64 = 0.0075;
 const CLOCK_DEADBAND_FRAMES: isize = 16;
 // Gap concealment: when the source runs dry, keep playing a short loop of what
 // was just heard and fade it out.
@@ -81,7 +97,22 @@ pub struct ClockBuffer {
     tail_total: u32,
     target: usize,
     reprime: usize,
+    max_drift: f64,
+    /// Smoothed cushion level in frames; None until the first read.
+    level: Option<f64>,
+    /// The steady speed offset learned for this source.
+    learned: f64,
+    /// Adaptive cushion: the most it may grow to (0: fixed), where it started,
+    /// and frames played since the last gap.
+    grow_to: usize,
+    base_target: usize,
+    clean_frames: usize,
+    /// The last shrink was less than a minute ago.
+    just_shrank: bool,
 }
+
+const CLOCK_GROW_STEP: usize = 240;
+const CLOCK_SHRINK_AFTER_FRAMES: usize = 48_000 * 60;
 
 impl ClockBuffer {
     pub fn new(consumer: Consumer<f32>, drift_enabled: bool) -> Self {
@@ -104,7 +135,41 @@ impl ClockBuffer {
             tail_total: 0,
             target: CLOCK_TARGET_FRAMES,
             reprime: CLOCK_REPRIME_FRAMES,
+            max_drift: CLOCK_MAX_DRIFT,
+            level: None,
+            learned: 0.0,
+            grow_to: 0,
+            base_target: CLOCK_TARGET_FRAMES,
+            clean_frames: 0,
+            just_shrank: false,
         }
+    }
+
+    /// Let the cushion grow by 5 ms, up to `max` frames, each time the source
+    /// runs dry while playing, and shrink 5 ms back toward the starting size
+    /// after each minute without a gap. A source that sends evenly keeps the
+    /// short delay; one that sends in bursts (a virtual device was measured
+    /// leaving 30 ms holes) stops clicking after a gap or two.
+    /// It starts at the `with_target` size and never shrinks below `min`. If
+    /// a gap comes within a minute of a shrink, the size before that shrink
+    /// becomes the new floor, so a source that needs it does not click once a
+    /// minute while the cushion keeps trying to get smaller.
+    pub fn with_adaptive_target(mut self, min: usize, max: usize) -> Self {
+        self.base_target = min.max(CLOCK_TARGET_FRAMES).min(self.target);
+        self.grow_to = max.max(self.target);
+        self
+    }
+
+    /// The cushion size in frames, counted before a read.
+    pub fn target_frames(&self) -> usize {
+        self.target
+    }
+
+    /// Allow a wider speed correction. App audio taken from a virtual device
+    /// was measured drifting up to 1.7% from the headphones.
+    pub fn with_max_drift(mut self, max: f64) -> Self {
+        self.max_drift = max.clamp(0.0, 0.05);
+        self
     }
 
     /// Keep a deeper cushion. The microphone is read in whole blocks, so a
@@ -122,6 +187,7 @@ impl ClockBuffer {
             return 0;
         }
 
+        let was_playing = self.primed;
         let mut available = self.consumer.slots();
         let pending_samples = usize::from(self.pending_left.is_some());
         let available_frames = (available + pending_samples) / 2;
@@ -134,22 +200,28 @@ impl ClockBuffer {
                 self.pending_left = None;
                 self.reset_interpolation();
                 self.ratio = 1.0;
+                self.level = None;
                 self.drops += drop_frames as u64;
             }
         }
 
         let available_frames = (available + usize::from(self.pending_left.is_some())) / 2;
-        if self.drift_enabled {
-            let delta = available_frames as isize - self.target as isize;
-            let error = if delta.abs() <= CLOCK_DEADBAND_FRAMES {
+        if self.drift_enabled && !self.primed {
+            // Filling up (at the start or after a gap): an empty cushion says
+            // nothing about the source's speed, so learn nothing from it.
+            self.level = None;
+        } else if self.drift_enabled {
+            let level = self.level.get_or_insert(available_frames as f64);
+            *level += (available_frames as f64 - *level) * CLOCK_LEVEL_SMOOTHING;
+            let delta = *level - self.target as f64;
+            let error = if delta.abs() <= CLOCK_DEADBAND_FRAMES as f64 {
                 0.0
             } else {
-                delta as f64 / self.target as f64
+                delta / self.target as f64
             };
-            let wanted = (1.0 + (error * CLOCK_DRIFT_GAIN).clamp(-CLOCK_MAX_DRIFT, CLOCK_MAX_DRIFT))
-                .clamp(1.0 - CLOCK_MAX_DRIFT, 1.0 + CLOCK_MAX_DRIFT);
-            self.ratio = (self.ratio + (wanted - self.ratio) * CLOCK_DRIFT_GAIN)
-                .clamp(1.0 - CLOCK_MAX_DRIFT, 1.0 + CLOCK_MAX_DRIFT);
+            let max = self.max_drift;
+            self.learned = (self.learned + error * CLOCK_LEARN * max).clamp(-max, max);
+            self.ratio = (1.0 + error * CLOCK_QUICK * max + self.learned).clamp(1.0 - max, 1.0 + max);
         } else {
             self.ratio = 1.0;
         }
@@ -278,6 +350,25 @@ impl ClockBuffer {
         drop(pop_sample);
         chunk.commit(consumed);
         self.pending_left = pending_left;
+        if self.grow_to > 0 {
+            if underrun && was_playing {
+                self.target = (self.target + CLOCK_GROW_STEP).min(self.grow_to);
+                self.reprime = self.target;
+                self.clean_frames = 0;
+                if self.just_shrank {
+                    self.base_target = self.target;
+                    self.just_shrank = false;
+                }
+            } else if !underrun {
+                self.clean_frames += frames;
+                if self.clean_frames >= CLOCK_SHRINK_AFTER_FRAMES {
+                    self.just_shrank = self.target > self.base_target;
+                    self.target = self.target.saturating_sub(CLOCK_GROW_STEP).max(self.base_target);
+                    self.reprime = self.target;
+                    self.clean_frames = 0;
+                }
+            }
+        }
         if underrun {
             self.underruns += 1;
             self.reset_interpolation();
@@ -297,6 +388,11 @@ impl ClockBuffer {
         std::mem::take(&mut self.drops)
     }
 
+    /// The current speed correction, in percent (negative: playing slower).
+    pub fn speed_offset_percent(&self) -> f64 {
+        (self.ratio - 1.0) * 100.0
+    }
+
     pub fn queued_frames(&self) -> usize {
         (self.consumer.slots() + usize::from(self.pending_left.is_some())) / 2
     }
@@ -305,6 +401,8 @@ impl ClockBuffer {
         while self.consumer.pop().is_ok() {}
         self.pending_left = None;
         self.ratio = 1.0;
+        self.level = None;
+        self.learned = 0.0;
         self.reset_interpolation();
     }
 
@@ -591,6 +689,126 @@ mod tests {
             .all(|frame| { (frame[0] - 0.25).abs() < 1.0e-6 && (frame[1] + 0.5).abs() < 1.0e-6 }));
     }
 
+    /// An app measured feeding 47,174 frames a second into 48,000-a-second
+    /// headphones. With 10 ms packets in and 256-frame reads out, the cushion
+    /// must settle and never run dry.
+    /// Returns the gaps heard after `settle` seconds of a `seconds` run.
+    fn run_slow_source(clock: &mut ClockBuffer, producer: &mut Producer<f32>, seconds: usize, settle: usize) -> u64 {
+        let mut made = 0.0f64;
+        let mut sent = 0usize;
+        // Boom-Box reads 480 frames every 10 ms.
+        let mut output = vec![0.0; 960];
+        let mut underruns = 0;
+        // Packets as measured: up to 2 ms late, and about every 2 s one 22 ms
+        // late (32 ms after the one before, the worst seen on Steam's device).
+        let mut seed = 12_345u32;
+        let mut late = 0usize;
+        // Step in 1/48000 s.
+        for tick in 0..seconds * 48_000 {
+            made += 47_174.0 / 48_000.0;
+            if made as usize >= sent + 480 + late {
+                for _ in 0..480 {
+                    let _ = producer.push(0.1);
+                    let _ = producer.push(0.1);
+                }
+                sent += 480;
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                late = if (seed >> 4) % 200 == 0 { 1_056 } else { (seed >> 8) as usize % 96 };
+            }
+            if tick % 480 == 479 {
+                clock.read(&mut output);
+                let gaps = clock.take_underruns();
+                if tick >= settle * 48_000 {
+                    underruns += gaps;
+                }
+            }
+        }
+        underruns
+    }
+
+    #[test]
+    fn an_app_running_1_7_percent_slow_does_not_crackle() {
+        let (mut producer, consumer) = RingBuffer::new(48_000);
+        let mut clock = ClockBuffer::new(consumer, true)
+            .with_target(APP_CUSHION_FRAMES)
+            .with_adaptive_target(APP_CUSHION_MIN_FRAMES, APP_CUSHION_MAX_FRAMES)
+            .with_max_drift(0.02);
+        // It settles in a few seconds; a minute later it tries a smaller
+        // cushion, which may click once and sets the floor. Then silence.
+        assert_eq!(run_slow_source(&mut clock, &mut producer, 400, 250), 0);
+        assert!(clock.target_frames() <= APP_CUSHION_MAX_FRAMES);
+        // Late packets wobble the speed a little around the app's real rate.
+        assert!((clock.ratio - 47_174.0 / 48_000.0).abs() < 0.002, "speed {}", clock.ratio);
+    }
+
+    #[test]
+    fn the_old_settings_crackle_on_the_same_app() {
+        // 720 before a 480-frame read, and the old 0.5% range.
+        let (mut producer, consumer) = RingBuffer::new(48_000);
+        let mut clock = ClockBuffer::new(consumer, true).with_target(720);
+        assert!(run_slow_source(&mut clock, &mut producer, 30, 10) > 10);
+    }
+
+    #[test]
+    fn a_fixed_15_ms_cushion_still_clicks_on_the_30_ms_holes() {
+        let (mut producer, consumer) = RingBuffer::new(48_000);
+        let mut clock = ClockBuffer::new(consumer, true).with_target(APP_CUSHION_MIN_FRAMES).with_max_drift(0.02);
+        assert!(run_slow_source(&mut clock, &mut producer, 40, 20) > 0);
+    }
+
+    #[test]
+    fn the_cushion_shrinks_back_once_the_source_is_steady() {
+        let (mut producer, consumer) = RingBuffer::new(96_000);
+        let mut clock = ClockBuffer::new(consumer, true)
+            .with_target(APP_CUSHION_MAX_FRAMES)
+            .with_adaptive_target(APP_CUSHION_MIN_FRAMES, APP_CUSHION_MAX_FRAMES);
+        // A source in step with the headphones, sending evenly, for 7 minutes.
+        let mut output = vec![0.0; 960];
+        for read in 0..7 * 60 * 100 {
+            for _ in 0..480 {
+                let _ = producer.push(0.1);
+                let _ = producer.push(0.1);
+            }
+            clock.read(&mut output);
+            if read == 99 {
+                // The first reads wait while the cushion fills.
+                clock.take_underruns();
+            }
+        }
+        assert_eq!(clock.take_underruns(), 0);
+        assert_eq!(clock.target_frames(), APP_CUSHION_MAX_FRAMES - 6 * CLOCK_GROW_STEP);
+    }
+
+    #[test]
+    fn a_gap_right_after_a_shrink_sets_a_floor() {
+        let (mut producer, consumer) = RingBuffer::<f32>::new(96_000);
+        let mut clock = ClockBuffer::new(consumer, true)
+            .with_target(1_680)
+            .with_adaptive_target(1_200, 2_640);
+        let mut output = vec![0.0; 960];
+        let mut shrunk_at = None;
+        // Steady for a minute, until it shrinks; then the source stalls.
+        for read in 0..20_000 {
+            let stalled = shrunk_at.is_some_and(|at| read > at + 5 && read <= at + 12);
+            if !stalled {
+                for _ in 0..480 {
+                    let _ = producer.push(0.1);
+                    let _ = producer.push(0.1);
+                }
+            }
+            clock.read(&mut output);
+            if shrunk_at.is_none() && clock.target_frames() == 1_440 {
+                shrunk_at = Some(read);
+            }
+            if shrunk_at.is_some_and(|at| read > at + 12) {
+                break;
+            }
+        }
+        assert!(shrunk_at.is_some(), "it shrank after a clean minute");
+        assert_eq!(clock.target_frames(), 1_680, "the gap grew it back");
+        assert_eq!(clock.base_target, 1_680, "and it will not try 1440 again");
+    }
+
     fn prime(producer: &mut Producer<f32>, left: f32, right: f32) {
         for _ in 0..CLOCK_REPRIME_FRAMES {
             producer.push(left).unwrap();
@@ -722,6 +940,9 @@ mod tests {
         }
         let mut clock = ClockBuffer::new(consumer, true);
         let mut output = [0.0; 2];
+        // The first read only starts playback; the speed moves from the next.
+        assert_eq!(clock.read(&mut output), 1);
+        assert_eq!(clock.ratio, 1.0);
         assert_eq!(clock.read(&mut output), 1);
         assert!(clock.ratio > 1.0);
         assert!(clock.ratio <= 1.0 + CLOCK_MAX_DRIFT);
@@ -730,6 +951,7 @@ mod tests {
         prime(&mut producer, 0.0, 0.0);
         let mut clock = ClockBuffer::new(consumer, true);
         let mut output = [0.0; 2];
+        assert_eq!(clock.read(&mut output), 1);
         assert_eq!(clock.read(&mut output), 1);
         assert!(clock.ratio < 1.0);
         assert!(clock.ratio >= 1.0 - CLOCK_MAX_DRIFT);

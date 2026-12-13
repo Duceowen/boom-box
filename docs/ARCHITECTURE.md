@@ -55,31 +55,50 @@ Capture and playback run at 48 kHz, stereo, 32-bit float, in blocks of 256 frame
 
 Boom-Box does not ship a driver. The Windows build captures each managed program with the per-process loopback API, runs the same `Mixer::process`, and writes the headphone mix to the render device the user picked (or the default one). A second render stream can play the cleaned microphone into a playback device the user already installed, which is how another program gets a virtual microphone.
 
-Per-app device assignment uses the undocumented policy class Windows already uses for that job. It can only point at an endpoint that exists. Mute of the program's own session uses the same per-app mute as the system volume mixer, and Boom-Box undoes that mute on exit. The routing decisions that do not need Windows (`channel_for`, the device-id wrap, cable-name detection) live in `winplan` and are tested on every platform. The full account, including what still needs an endpoint, is [WINDOWS-AUDIO.md](WINDOWS-AUDIO.md).
+Per-app device assignment uses the undocumented policy class Windows already uses for that job. It can only point at an endpoint that exists. It is sent only when a process's target changes, because every call restarts that program's stream. Mute of the program's own session uses the same per-app mute as the system volume mixer, and it is used only when no "Move apps to" device is set. Boom-Box undoes both on exit, and on the next start after a crash. The routing decisions that do not need Windows (`channel_for`, the device-id wrap, cable-name detection) live in `winplan` and are tested on every platform. The full account, including what still needs an endpoint, is [WINDOWS-AUDIO.md](WINDOWS-AUDIO.md).
 
-This path has been cross-compiled. It has not been run on a Windows machine in this repository's tests.
+This path runs on Windows 11 (build 26300) with an Astro A50 X, a VB-Audio cable for the microphone, and Voicemeeter Input as the "Move apps to" device. The automated tests exercise only the parts that do not need Windows.
 
 ## Voice chain
 
 Order on the microphone, after the mono sum:
 
-1. Voice cleaner (off, light, strong, or isolate)
-2. Noise gate
-3. Compressor
-4. Equalizer
-5. Volume
+1. Bass cut, input gain, and (with a model on) a slow pre-gain for a quiet mic
+2. Noise model: none, RNNoise (Microphone with noise reduction), or DeepFilterNet3 (My voice)
+3. Voiceprint check (My voice only)
+4. Noise gate
+5. Compressor
+6. Equalizer
+7. Volume
 
-The cleaner always returns as many samples as it was given. The first frame is silence while the buffer fills; after that the delay is constant.
+The noise model always returns as many samples as it was given. The first frame is silence while the buffer fills; after that the delay is constant.
 
 | Mode | Implementation | Frame | Algorithmic delay | Notes |
 | --- | --- | --- | --- | --- |
-| Light | `nnnoiseless` (RNNoise, BSD-3-Clause) | 480 samples, 10 ms, 48 kHz | about 20 ms including our buffer | Input is scaled to 16-bit range, which is what this model expects. A debug build processes 1 second of audio in under 1 second; release is faster. Good at steady noise. Other speech is kept, because the model thinks speech is the signal. |
-| Strong | `dfn3_rs` (DeepFilterNet3, weights embedded, MIT OR Apache-2.0) | 480 samples, 48 kHz | about 40 ms (the model's 30 ms lookahead plus our buffer) | Allocation-free after construction. Strength maps to the model's attenuation limit, up to 60 dB. Better on non-stationary noise: television, dishes, a noisy room. |
-| Isolate | `hush-vani` (Hush, a DeepFilterNet3 derivative aimed at background speech, Apache-2.0, weights embedded) | 160 samples at 16 kHz | about 20 ms | We average each three 48 kHz samples into one, run the model, and hold each result for three samples on the way back. This is the mode that also turns down quieter voices. It is not a speaker identity check. A voice as loud as yours on the same microphone is still there. The streaming step allocates; it is acceptable for one microphone, and it is the piece to make allocation-free if the CPU profile asks for it. |
+| Microphone | none, or `nnnoiseless` (RNNoise, BSD-3-Clause) | 480 samples, 10 ms, 48 kHz | none, or about 20 ms including our buffer | Input is scaled to 16-bit range, which is what RNNoise expects. Good at steady noise. Other speech is kept, because the model thinks speech is the signal. |
+| My voice | `dfn3_rs` (DeepFilterNet3, weights embedded, MIT OR Apache-2.0), then the voiceprint check | 480 samples, 48 kHz | about 40 ms (the model's 30 ms lookahead plus our buffer); the check adds none | Allocation-free after construction. Strength maps to the model's attenuation limit, up to 60 dB, and to how far the check turns another voice down. |
 
-Models are built the first time that mode is selected, not at every test, so the light path stays cheap. Construction of the heavy models is the one hitch; after that the strong model does not allocate.
+The voiceprint check (`speaker.rs`) never delays audio. The audio thread averages the cleaned mic down to 16 kHz and pushes it into a lock-free queue. A worker thread keeps the last half second, and ten times a second runs the WeSpeaker ResNet34 model on it and compares the result with the enrolled voiceprint. The mic starts open. Each decision uses the average of the last five scores, because half-second windows score noisily. The mic fades down over 30 ms after two averages in a row fall below the close level (0.29 × the threshold, 0.12 at the default 0.42). An average at or above the open level (0.52 × the threshold, 0.22 at the default) opens it again in 5 ms. Between the two the state is kept, so it does not flutter. Eight too-little-speech checks in a row (0.8 s) count as a real pause: the mic opens and the next voice is judged afresh. A gap between words does not reset anything. When someone else starts talking after a pause, about the first half second of them gets through. That is the price of not holding your own voice back. Tuned on recorded headset speech against three synthetic stand-in voices: the owner was never muted, the other voices were muted at least 90% of the time they spoke, and the owner was heard again within 0.5 s of answering.
 
-GPU acceleration is not wired up. The strong and isolate models are CPU kernels. A GPU path can be a later mode behind the same `VoiceMode` enum.
+`cargo run --release -p boombox-engine --example mic_delay` measures the delay of each mode through the real mixer.
+
+Models are built the first time a mode needs them. GPU acceleration is not wired up.
+
+## Headphone chain
+
+`headphone.rs` runs on the headphone bus only, after the channels are mixed. The capture mix and the microphone output skip it.
+
+1. Headset correction: a preamp and peaking/shelf filters from a published AutoEq result (Astro A50 X: −4.5 dB and nine filters; see THIRD_PARTY.md). Off by default.
+2. Fuller bass at low volume: a 100 Hz low shelf worth a quarter of the master fader's cut in dB, up to 4 dB. Nothing at full volume.
+3. Bass control: a Linkwitz-Riley split at 120 Hz (two Butterworth stages each side) and a compressor on the low band only; the high band passes untouched and the two are summed back. Controlled: −14 dBFS, 3:1, at most 8 dB. Tight: −20 dBFS, 4:1, at most 12 dB. Attack 10 ms, release 150 ms.
+4. Crossfeed: the difference between the sides, low-passed at 700 Hz, is fed across. Mono content is left exactly as it is. Light, Medium and Strong are −9, −6 and −4 dB.
+5. The mixer's makeup gain, then a look-ahead peak limiter: 72 samples (1.5 ms) of delay, the needed gain held over that window, an 80 ms release, and a moving average so the gain changes smoothly. The soft limiter after it only catches what is left.
+
+The limiter is the only stage that adds delay. Its 1.5 ms is the headphone path's only latency increase.
+
+## Windows clock matching
+
+Each captured app and the microphone arrive through a `ClockBuffer` (`winplan.rs`), read in 480-frame blocks when the headphones ask. It plays slightly faster or slower to stay in step with the headphones. It smooths the cushion level over about a quarter second and corrects with two parts, a quick one and a slowly learned steady offset. Apps may be corrected by up to 2%, the microphone by 0.5%. Nothing is learned while the cushion is refilling after a gap. App audio starts with a 1680-frame cushion, counted before a read (25 ms left after it). It grows by 5 ms, up to 2640 frames, each time the app runs dry while playing. After a clean minute it shrinks by 5 ms toward 1200. If a gap follows a shrink within that minute, that size becomes the floor. The render-metrics log line shows each app as `pPID:q<queued>u<gaps>d<drops>s<speed %>t<cushion>`.
 
 ## Window
 
@@ -97,10 +116,9 @@ An empty locale means "follow the system". The mapping is deliberate: `zh-TW` an
 
 - A native PipeWire filter node (lower latency, one less copy).
 - Per-channel processed outputs in addition to the raw feeds. The capture mix is post-EQ. Each channel feed is the audio that entered that channel, before the equalizer. Capture tools that want one channel after EQ can be a follow-up.
-- A system tray icon. Login autostart opens the window. A tray would pull in another platform toolkit; it is the next interface piece, not a mixer piece.
 - Irish and Scottish Gaelic catalogs.
 - Four Windows outputs other programs can select, and a capture endpoint Boom-Box creates itself. The user-mode mixer plays to a real device. A device that did not already exist still needs a driver. See [WINDOWS-AUDIO.md](WINDOWS-AUDIO.md).
-- A neural model that separates one enrolled voice from another person talking at the same level. That is a different kind of model, and it has to be designed so it does not fail people by pitch or accent. Isolate is the near-field behavior we will ship until that exists.
+- A neural model that separates one enrolled voice from another person talking at the same level. That is a different kind of model, and it has to be designed so it does not fail people by pitch or accent. My voice can only turn the whole mic down while someone else talks; it cannot keep you and remove them at the same moment.
 
 ## Packaging
 

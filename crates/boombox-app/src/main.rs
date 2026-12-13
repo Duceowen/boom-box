@@ -65,6 +65,9 @@ Usage: BoomBox [--background] [--console] [--headless]
             Ok(config) => config,
             Err(err) => {
                 log::error!("settings file: {err}");
+                if let Some(copy) = Config::keep_unreadable(&boombox_config::config_path()) {
+                    log::error!("kept the unreadable settings as {}", copy.display());
+                }
                 Config::default()
             }
         };

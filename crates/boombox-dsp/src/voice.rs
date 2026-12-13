@@ -4,27 +4,24 @@
 //! Microphone voice cleaning. Everything here is local: the weights are
 //! compiled into the program, and nothing is uploaded.
 //!
-//! Three strengths, chosen because they fail in different ways:
+//! Two modes:
 //!
-//! * **Light** is RNNoise (via the `nnnoiseless` crate, a Rust port of the
-//!   Xiph model). It is cheap, about one percent of a core, and good at fans,
-//!   hiss, and keyboard noise. It treats other people talking as speech, so it
-//!   leaves them in.
-//! * **Strong** is DeepFilterNet3 (via `dfn3_rs`, weights embedded). It costs
-//!   more CPU and about 30 ms of delay, and it handles televisions, clatter,
-//!   and messy rooms better than the light model.
-//! * **Isolate** is the Hush model (via `hush-vani`). It is a DeepFilterNet3
-//!   derivative trained to turn down background speech as well as noise. It
-//!   runs at 16 kHz, so BoomBox averages the 48 kHz microphone down and holds
-//!   each result for three samples on the way back. A person talking as loudly
-//!   as you, into the same microphone, is still part of the signal. This is
-//!   near-field preference, not a guess about who someone is.
+//! * **Microphone** is your microphone as it is. With noise reduction on, it
+//!   runs RNNoise (via the `nnnoiseless` crate, a Rust port of the Xiph
+//!   model): about one percent of a core, good at fans, hiss and keyboards.
+//!   It treats other people talking as speech, so it leaves them in.
+//! * **My Voice** runs DeepFilterNet3 (via `dfn3_rs`, weights embedded),
+//!   which handles televisions, clatter and messy rooms, and then the
+//!   voiceprint check in `speaker.rs`, which turns down voices that are not
+//!   yours.
 //!
 //! Latency, measured as algorithmic delay before the rest of the mixer:
 //!
-//! * Light: one 10 ms frame, plus up to one extra frame of buffering (~20 ms).
-//! * Strong: the model's 30 ms lookahead, plus up to 10 ms of buffering (~40 ms).
-//! * Isolate: the model's 10 ms hop at 16 kHz, plus up to 10 ms of buffering (~20 ms).
+//! * Microphone, noise reduction off: none.
+//! * Microphone, noise reduction on: one 10 ms frame, plus up to one extra
+//!   frame of buffering (~20 ms).
+//! * My Voice: the model's 30 ms lookahead, plus up to 10 ms of buffering
+//!   (~40 ms). The voiceprint check adds none.
 //!
 //! The cleaner always returns the same number of samples it was given. The
 //! first few milliseconds are silence while the frame buffer fills. After that
@@ -41,41 +38,30 @@ use signalsmith_stretch::Stretch;
 use crate::{CompressorParams, GateParams, SAMPLE_RATE};
 
 const FRAME: usize = 480;
-const HUSH_FRAME: usize = 160;
 
+/// Older settings files name five modes. Off and Light read as Microphone
+/// (the settings loader keeps Light's noise reduction on); Strong, Isolate and
+/// Target read as My Voice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum VoiceMode {
     #[default]
-    Off,
-    /// RNNoise. Low CPU.
-    Light,
-    /// DeepFilterNet3. Higher quality, higher CPU.
-    Strong,
-    /// Hush. Also turns down quieter background speech.
-    Isolate,
-    Target,
+    #[serde(alias = "off", alias = "light")]
+    Microphone,
+    #[serde(alias = "strong", alias = "isolate", alias = "target")]
+    MyVoice,
 }
 
 impl VoiceMode {
     pub fn label_key(self) -> &'static str {
         match self {
-            VoiceMode::Off => "mic.mode.off",
-            VoiceMode::Light => "mic.mode.light",
-            VoiceMode::Strong => "mic.mode.strong",
-            VoiceMode::Isolate => "mic.mode.isolate",
-            VoiceMode::Target => "mic.mode.target",
+            VoiceMode::Microphone => "mic.mode.microphone",
+            VoiceMode::MyVoice => "mic.mode.my_voice",
         }
     }
 
-    pub fn all() -> [VoiceMode; 5] {
-        [
-            VoiceMode::Off,
-            VoiceMode::Light,
-            VoiceMode::Strong,
-            VoiceMode::Isolate,
-            VoiceMode::Target,
-        ]
+    pub fn all() -> [VoiceMode; 2] {
+        [VoiceMode::Microphone, VoiceMode::MyVoice]
     }
 }
 
@@ -230,6 +216,8 @@ pub struct MicPreset {
 #[serde(default)]
 pub struct VoiceParams {
     pub mode: VoiceMode,
+    /// Microphone mode only: run the light noise model.
+    pub denoise: bool,
     /// 0 is dry. 1 is the full cleaner.
     pub strength: f32,
     pub pitch_semitones: f32,
@@ -246,7 +234,8 @@ fn default_pitch_mix() -> f32 {
 impl Default for VoiceParams {
     fn default() -> Self {
         Self {
-            mode: VoiceMode::Off,
+            mode: VoiceMode::Microphone,
+            denoise: false,
             strength: 0.8,
             pitch_semitones: 0.0,
             formant_semitones: 0.0,
@@ -256,20 +245,35 @@ impl Default for VoiceParams {
     }
 }
 
+/// Which model a mode runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Engine {
+    None,
+    Light,
+    Strong,
+}
+
+impl Engine {
+    fn for_params(params: &VoiceParams) -> Self {
+        match params.mode {
+            VoiceMode::Microphone if params.denoise => Engine::Light,
+            VoiceMode::Microphone => Engine::None,
+            VoiceMode::MyVoice => Engine::Strong,
+        }
+    }
+}
+
 /// One mono microphone cleaner. Build it before audio starts. `process` does
-/// not allocate after the first time a heavy model is switched on.
+/// not allocate after the first time a model is switched on.
 pub struct VoiceCleaner {
-    mode: VoiceMode,
+    engine: Engine,
     strength: f32,
     light: Option<DenoiseState<'static>>,
     strong: Option<dfn3_rs::Denoiser>,
-    isolate: Option<hush_vani::HushStream>,
     pending: Vec<f32>,
     ready: VecDeque<f32>,
     frame_in: [f32; FRAME],
     frame_out: [f32; FRAME],
-    hush_in: [f32; HUSH_FRAME],
-    hush_out: [f32; HUSH_FRAME],
     shifter: Option<Stretch>,
     pitch_mix: f32,
     pitch_in: Vec<f32>,
@@ -283,17 +287,14 @@ impl VoiceCleaner {
         // before the first full model frame is ready. See the module docs.
         ready.extend(std::iter::repeat(0.0).take(FRAME));
         Self {
-            mode: VoiceMode::Off,
+            engine: Engine::None,
             strength: 0.0,
             light: None,
             strong: None,
-            isolate: None,
             pending: Vec::with_capacity(FRAME * 2),
             ready,
             frame_in: [0.0; FRAME],
             frame_out: [0.0; FRAME],
-            hush_in: [0.0; HUSH_FRAME],
-            hush_out: [0.0; HUSH_FRAME],
             shifter: None,
             pitch_mix: 1.0,
             pitch_in: Vec::new(),
@@ -302,21 +303,18 @@ impl VoiceCleaner {
     }
 
     pub fn set(&mut self, params: &VoiceParams) {
-        let mode = params.mode;
+        let engine = Engine::for_params(params);
         let strength = params.strength.clamp(0.0, 1.0);
-        if mode != self.mode {
-            self.mode = mode;
+        if engine != self.engine {
+            self.engine = engine;
             self.pending.clear();
             self.ready.clear();
             self.ready.extend(std::iter::repeat(0.0).take(FRAME));
-            if mode != VoiceMode::Light {
+            if engine != Engine::Light {
                 self.light = None;
             }
-            if mode != VoiceMode::Strong {
+            if engine != Engine::Strong {
                 self.strong = None;
-            }
-            if !matches!(mode, VoiceMode::Isolate | VoiceMode::Target) {
-                self.isolate = None;
             }
         }
         self.strength = strength;
@@ -334,19 +332,15 @@ impl VoiceCleaner {
                 shifter.set_formant_factor_semitones(formant, false);
             }
         }
-        if mode == VoiceMode::Strong {
-            if let Some(model) = self.strong.as_mut() {
-                // 0 dB is delayed dry audio. 60 dB is a deep cut.
-                model.set_attenuation_limit(strength * 60.0);
-            }
+        if let Some(model) = self.strong.as_mut() {
+            // 0 dB is delayed dry audio. 60 dB is a deep cut.
+            model.set_attenuation_limit(strength * 60.0);
         }
     }
 
     pub fn process(&mut self, input: &[f32], output: &mut [f32]) {
         assert_eq!(input.len(), output.len());
-        // Target runs the Isolate model too. The speaker gate sits in front of it,
-        // and an unenrolled profile still gets isolation instead of raw audio.
-        if self.mode == VoiceMode::Off || self.strength <= 0.001 {
+        if self.engine == Engine::None || self.strength <= 0.001 {
             output.copy_from_slice(input);
             self.apply_pitch(output);
             return;
@@ -356,7 +350,11 @@ impl VoiceCleaner {
         while self.pending.len() >= FRAME {
             self.frame_in.copy_from_slice(&self.pending[..FRAME]);
             self.pending.drain(..FRAME);
-            self.run_frame();
+            match self.engine {
+                Engine::None => self.frame_out = self.frame_in,
+                Engine::Light => self.run_light(),
+                Engine::Strong => self.run_strong(),
+            }
             self.ready.extend(self.frame_out);
         }
         for sample in output.iter_mut() {
@@ -386,38 +384,13 @@ impl VoiceCleaner {
     }
 
     fn ensure_model(&mut self) {
-        if self.mode == VoiceMode::Light && self.light.is_none() {
+        if self.engine == Engine::Light && self.light.is_none() {
             self.light = Some(*DenoiseState::new());
         }
-        if self.mode == VoiceMode::Strong && self.strong.is_none() {
+        if self.engine == Engine::Strong && self.strong.is_none() {
             let mut model = dfn3_rs::Denoiser::new();
             model.set_attenuation_limit(self.strength * 60.0);
             self.strong = Some(model);
-        }
-        if matches!(self.mode, VoiceMode::Isolate | VoiceMode::Target) && self.isolate.is_none() {
-            match hush_vani::Hush::new() {
-                Ok(model) => {
-                    let mut stream = hush_vani::HushStream::new(std::sync::Arc::new(model));
-                    if self.strength < 0.98 {
-                        stream.set_atten_lim_db(Some((self.strength * 45.0).max(6.0)));
-                    }
-                    self.isolate = Some(stream);
-                }
-                Err(err) => {
-                    log::error!("isolate model failed to load ({err}); using the strong model");
-                    self.mode = VoiceMode::Strong;
-                    self.ensure_model();
-                }
-            }
-        }
-    }
-
-    fn run_frame(&mut self) {
-        match self.mode {
-            VoiceMode::Off => self.frame_out = self.frame_in,
-            VoiceMode::Light => self.run_light(),
-            VoiceMode::Strong => self.run_strong(),
-            VoiceMode::Isolate | VoiceMode::Target => self.run_isolate(),
         }
     }
 
@@ -446,41 +419,10 @@ impl VoiceCleaner {
             self.frame_out = self.frame_in;
             return;
         };
-        model.set_attenuation_limit(self.strength * 60.0);
         let mut input = self.frame_in;
-        let snr = model.process_frame(&mut input);
-        let _ = snr;
+        let _snr = model.process_frame(&mut input);
         for (dst, src) in self.frame_out.iter_mut().zip(input) {
             *dst = if src.is_finite() { src } else { 0.0 };
-        }
-    }
-
-    fn run_isolate(&mut self) {
-        let Some(model) = self.isolate.as_mut() else {
-            self.frame_out = self.frame_in;
-            return;
-        };
-        if self.strength < 0.98 {
-            model.set_atten_lim_db(Some((self.strength * 45.0).max(6.0)));
-        } else {
-            model.set_atten_lim_db(None);
-        }
-        for i in 0..HUSH_FRAME {
-            let base = i * 3;
-            self.hush_in[i] =
-                (self.frame_in[base] + self.frame_in[base + 1] + self.frame_in[base + 2]) / 3.0;
-        }
-        model.process_frame(&self.hush_in, &mut self.hush_out);
-        for i in 0..HUSH_FRAME {
-            let sample = if self.hush_out[i].is_finite() {
-                self.hush_out[i]
-            } else {
-                0.0
-            };
-            let base = i * 3;
-            self.frame_out[base] = sample;
-            self.frame_out[base + 1] = sample;
-            self.frame_out[base + 2] = sample;
         }
     }
 }
@@ -511,10 +453,11 @@ mod tests {
         out
     }
 
-    fn render(mode: VoiceMode, strength: f32, input: &[f32]) -> Vec<f32> {
+    fn render(mode: VoiceMode, denoise: bool, strength: f32, input: &[f32]) -> Vec<f32> {
         let mut cleaner = VoiceCleaner::new();
         cleaner.set(&VoiceParams {
             mode,
+            denoise,
             strength,
             ..VoiceParams::default()
         });
@@ -524,16 +467,16 @@ mod tests {
     }
 
     #[test]
-    fn off_mode_is_a_copy() {
+    fn microphone_without_noise_reduction_is_a_copy() {
         let input = white(2_000, 0.2, 7);
-        let output = render(VoiceMode::Off, 1.0, &input);
+        let output = render(VoiceMode::Microphone, false, 1.0, &input);
         assert_eq!(output, input);
     }
 
     #[test]
     fn pitch_shift_moves_a_tone_and_stays_finite() {
         let mut params = VoiceParams {
-            mode: VoiceMode::Off,
+            mode: VoiceMode::Microphone,
             pitch_semitones: 12.0,
             ..VoiceParams::default()
         };
@@ -562,7 +505,7 @@ mod tests {
     fn zero_pitch_mix_is_an_exact_dry_copy() {
         let mut cleaner = VoiceCleaner::new();
         cleaner.set(&VoiceParams {
-            mode: VoiceMode::Off,
+            mode: VoiceMode::Microphone,
             pitch_semitones: 7.0,
             formant_semitones: -3.0,
             pitch_mix: 0.0,
@@ -578,7 +521,7 @@ mod tests {
     fn half_pitch_mix_stays_finite_and_audible() {
         let mut cleaner = VoiceCleaner::new();
         cleaner.set(&VoiceParams {
-            mode: VoiceMode::Off,
+            mode: VoiceMode::Microphone,
             pitch_semitones: 5.0,
             pitch_mix: 0.5,
             ..VoiceParams::default()
@@ -614,7 +557,7 @@ mod tests {
         let n = 48_000;
         let noise = white(n, 0.05, 99);
         let started = std::time::Instant::now();
-        let output = render(VoiceMode::Light, 1.0, &noise);
+        let output = render(VoiceMode::Microphone, true, 1.0, &noise);
         let elapsed = started.elapsed();
         assert!(output.iter().all(|s| s.is_finite()));
         // Skip the fixed delay and the model's fade-in.
@@ -642,22 +585,31 @@ mod tests {
                 + (2.0 * std::f32::consts::PI * 360.0 * t).sin() * 0.1
                 + (2.0 * std::f32::consts::PI * 540.0 * t).sin() * 0.05;
         }
-        let output = render(VoiceMode::Light, 1.0, &tone);
+        let output = render(VoiceMode::Microphone, true, 1.0, &tone);
         let out_rms = rms(&output[n / 2..]);
         assert!(out_rms > 0.08, "harmonic was crushed to {out_rms}");
     }
 
     #[test]
-    fn strong_and_isolate_produce_finite_audio() {
+    fn my_voice_produces_finite_audio() {
         let n = FRAME * 8;
         let noise = white(n, 0.04, 3);
-        for mode in [VoiceMode::Strong, VoiceMode::Isolate] {
-            let output = render(mode, 1.0, &noise);
-            assert!(
-                output.iter().all(|s| s.is_finite()),
-                "{mode:?} produced a non-finite sample"
-            );
-            assert_eq!(output.len(), noise.len());
-        }
+        let output = render(VoiceMode::MyVoice, false, 1.0, &noise);
+        assert!(output.iter().all(|s| s.is_finite()));
+        assert_eq!(output.len(), noise.len());
+    }
+
+    #[test]
+    fn old_mode_names_still_load() {
+        let read = |name: &str| -> VoiceMode {
+            serde_json::from_str(&format!("\"{name}\"")).unwrap()
+        };
+        assert_eq!(read("off"), VoiceMode::Microphone);
+        assert_eq!(read("light"), VoiceMode::Microphone);
+        assert_eq!(read("strong"), VoiceMode::MyVoice);
+        assert_eq!(read("isolate"), VoiceMode::MyVoice);
+        assert_eq!(read("target"), VoiceMode::MyVoice);
+        assert_eq!(read("my_voice"), VoiceMode::MyVoice);
+        assert_eq!(serde_json::to_string(&VoiceMode::MyVoice).unwrap(), "\"my_voice\"");
     }
 }
