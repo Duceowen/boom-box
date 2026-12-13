@@ -343,6 +343,7 @@ dependencies = [
 name = "boombox-vdev"
 version = "0.5.1"
 dependencies = [
+ "boombox-backend",
  "wasapi",
 ]
 

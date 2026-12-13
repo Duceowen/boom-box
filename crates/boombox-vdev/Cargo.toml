@@ -19,3 +19,4 @@ path = "src/bin/vdev-check.rs"
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.28"
+boombox-backend = { workspace = true }

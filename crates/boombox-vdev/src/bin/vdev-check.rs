@@ -1,7 +1,9 @@
-//! Plays a tone into "Speakers (Boom-Box Prototype)" and records
-//! "Microphone (Boom-Box Prototype)" at the same time, then reports whether
-//! the tone came back, how loud, at what pitch, with how many gaps, and
-//! roughly how late. Only ever opens the prototype's own two devices.
+//! Plays a tone into one Boom-Box playback device and records one Boom-Box
+//! recording device at the same time, then reports whether the tone came
+//! back, how loud, at what pitch, with how many gaps, and roughly how late.
+//! Only ever opens Boom-Box's own devices.
+//!
+//!     vdev-check [--play Game] [--record Mic]
 
 #[cfg(not(windows))]
 fn main() {
@@ -24,7 +26,17 @@ mod check {
     use std::time::{Duration, Instant};
     use wasapi::{Device, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
 
-    const NAME: &str = "Boom-Box Prototype";
+    fn arg(name: &str, default: &str) -> String {
+        let args: Vec<String> = std::env::args().collect();
+        args.windows(2)
+            .find(|w| w[0] == name)
+            .map_or(default.to_string(), |w| w[1].clone())
+    }
+
+    /// "Boom-Box Game" for "Game"; Windows shows it as "Speakers (Boom-Box Game)".
+    fn product(short: &str) -> String {
+        format!("(Boom-Box {short})")
+    }
     const RATE: f32 = 48_000.0;
     const TONE_HZ: f32 = 1_000.0;
     const TONE_PEAK: f32 = 0.25; // -12 dBFS
@@ -32,30 +44,46 @@ mod check {
     const TONE_S: f32 = 2.0;
     const TAIL_S: f32 = 0.7;
 
-    fn find(direction: Direction) -> Result<Device, String> {
+    fn find(direction: Direction, name: &str) -> Result<Device, String> {
         let enumerator = DeviceEnumerator::new().map_err(|e| e.to_string())?;
-        let collection = enumerator.get_device_collection(direction).map_err(|e| e.to_string())?;
+        let collection = enumerator
+            .get_device_collection(direction)
+            .map_err(|e| e.to_string())?;
         let count = collection.get_nbr_devices().map_err(|e| e.to_string())?;
         for i in 0..count {
-            let device = collection.get_device_at_index(i).map_err(|e| e.to_string())?;
-            if device.get_friendlyname().unwrap_or_default().contains(NAME) {
+            let device = collection
+                .get_device_at_index(i)
+                .map_err(|e| e.to_string())?;
+            if device.get_friendlyname().unwrap_or_default().contains(name) {
                 return Ok(device);
             }
         }
-        Err(format!("no {direction:?} device named {NAME}"))
+        Err(format!("no {direction:?} device named {name}"))
     }
 
     pub fn run() -> Result<(), String> {
         let _ = wasapi::initialize_mta();
         let format = WaveFormat::new(32, 32, SampleType::Float, 48_000, 2, None);
-        let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 200_000 };
+        let mode = StreamMode::EventsShared {
+            autoconvert: true,
+            buffer_duration_hns: 200_000,
+        };
 
-        let speaker = find(Direction::Render)?;
-        println!("playing to:     {}", speaker.get_friendlyname().unwrap_or_default());
+        let play_name = product(&arg("--play", "Game"));
+        let record_name = product(&arg("--record", "Mic"));
+        let speaker = find(Direction::Render, &play_name)?;
+        println!(
+            "playing to:     {}",
+            speaker.get_friendlyname().unwrap_or_default()
+        );
         let mut sp_client = speaker.get_iaudioclient().map_err(|e| e.to_string())?;
-        sp_client.initialize_client(&format, Direction::Render, mode, None).map_err(|e| e.to_string())?;
+        sp_client
+            .initialize_client(&format, Direction::Render, mode, None)
+            .map_err(|e| e.to_string())?;
         let sp_event = sp_client.set_get_eventhandle().map_err(|e| e.to_string())?;
-        let render = sp_client.get_audiorenderclient().map_err(|e| e.to_string())?;
+        let render = sp_client
+            .get_audiorenderclient()
+            .map_err(|e| e.to_string())?;
 
         let total_frames = ((LEAD_S + TONE_S + TAIL_S) * RATE) as usize;
         let tone_start = (LEAD_S * RATE) as usize;
@@ -81,12 +109,20 @@ mod check {
             thread::spawn(move || {
                 let _ = wasapi::initialize_mta();
                 let format = WaveFormat::new(32, 32, SampleType::Float, 48_000, 2, None);
-                let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 200_000 };
+                let mode = StreamMode::EventsShared {
+                    autoconvert: true,
+                    buffer_duration_hns: 200_000,
+                };
                 let opened = (|| -> Result<_, String> {
-                    let mic = find(Direction::Capture)?;
-                    println!("recording from: {}", mic.get_friendlyname().unwrap_or_default());
+                    let mic = find(Direction::Capture, &record_name)?;
+                    println!(
+                        "recording from: {}",
+                        mic.get_friendlyname().unwrap_or_default()
+                    );
                     let mut client = mic.get_iaudioclient().map_err(|e| e.to_string())?;
-                    client.initialize_client(&format, Direction::Capture, mode, None).map_err(|e| e.to_string())?;
+                    client
+                        .initialize_client(&format, Direction::Capture, mode, None)
+                        .map_err(|e| e.to_string())?;
                     let event = client.set_get_eventhandle().map_err(|e| e.to_string())?;
                     let capture = client.get_audiocaptureclient().map_err(|e| e.to_string())?;
                     client.start_stream().map_err(|e| e.to_string())?;
@@ -113,12 +149,15 @@ mod check {
                             break;
                         }
                         bytes.resize(n as usize * 8, 0);
-                        let Ok((got, info)) = capture.read_from_device(&mut bytes) else { break };
+                        let Ok((got, info)) = capture.read_from_device(&mut bytes) else {
+                            break;
+                        };
                         if info.flags.data_discontinuity {
                             gaps += 1;
                         }
                         for chunk in bytes[..got as usize * 8].chunks_exact(8) {
-                            frames.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+                            frames
+                                .push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
                         }
                         arrivals.push((started.elapsed(), frames.len()));
                     }
@@ -151,7 +190,9 @@ mod check {
                 bytes.extend_from_slice(&s.to_le_bytes());
                 bytes.extend_from_slice(&s.to_le_bytes());
             }
-            render.write_to_device(&bytes, None).map_err(|e| e.to_string())?;
+            render
+                .write_to_device(&bytes, None)
+                .map_err(|e| e.to_string())?;
             written += room;
         }
         thread::sleep(Duration::from_millis(400));
@@ -163,14 +204,25 @@ mod check {
         Ok(())
     }
 
-    fn report(rec: &[f32], arrivals: &[(Duration, usize)], gaps: usize, tone_queued: Option<(Duration, usize)>) {
-        println!("recorded {:.2} s, capture discontinuities: {gaps}", rec.len() as f32 / RATE);
+    fn report(
+        rec: &[f32],
+        arrivals: &[(Duration, usize)],
+        gaps: usize,
+        tone_queued: Option<(Duration, usize)>,
+    ) {
+        println!(
+            "recorded {:.2} s, capture discontinuities: {gaps}",
+            rec.len() as f32 / RATE
+        );
         let threshold = TONE_PEAK * 0.3;
         let Some(onset) = rec.iter().position(|s| s.abs() > threshold) else {
             println!("RESULT: no tone came back");
             return;
         };
-        let end = rec.iter().rposition(|s| s.abs() > threshold).unwrap_or(onset);
+        let end = rec
+            .iter()
+            .rposition(|s| s.abs() > threshold)
+            .unwrap_or(onset);
         let heard_s = (end - onset) as f32 / RATE;
         // The middle of the tone, away from its edges.
         let a = onset + (0.2 * RATE) as usize;
@@ -204,12 +256,16 @@ mod check {
         );
         // Latency: when the onset frame arrived, minus when the tone should
         // have started playing (queue time + frames already waiting).
-        if let (Some((queued_at, ahead)), Some(&(arrived_at, _))) =
-            (tone_queued, arrivals.iter().find(|(_, count)| *count > onset))
-        {
+        if let (Some((queued_at, ahead)), Some(&(arrived_at, _))) = (
+            tone_queued,
+            arrivals.iter().find(|(_, count)| *count > onset),
+        ) {
             let plays_at = queued_at + Duration::from_secs_f32(ahead as f32 / RATE);
             let latency = arrived_at.saturating_sub(plays_at);
-            println!("approximate speaker-to-microphone delay: {:.0} ms", latency.as_secs_f32() * 1000.0);
+            println!(
+                "approximate speaker-to-microphone delay: {:.0} ms",
+                latency.as_secs_f32() * 1000.0
+            );
         }
     }
 }

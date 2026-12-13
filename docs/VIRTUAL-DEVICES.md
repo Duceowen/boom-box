@@ -88,20 +88,45 @@ What it took, found with a Windows USB trace (USBHUB3 + UCX providers):
   sends one about every 32 ms on this build. The A50 X gets them too,
   even when nothing else is happening.
 
+### The full set (2026-12-13)
+
+`boombox-vdev` now offers seven cards, one USB device each on bus ids
+1-1 to 1-7, so Windows names each after its product string:
+
+| Bus id | Windows shows | Kind |
+| --- | --- | --- |
+| 1-1 | Speakers (Boom-Box Game) | playback |
+| 1-2 | Speakers (Boom-Box Chat) | playback |
+| 1-3 | Speakers (Boom-Box Media) | playback |
+| 1-4 | Speakers (Boom-Box Aux) | playback |
+| 1-5 | Speakers (Boom-Box Silent) | playback, always dropped |
+| 1-6 | Line (Boom-Box Mic) | recording |
+| 1-7 | Line (Boom-Box Stream) | recording |
+
+They use pid.codes test product IDs 1209:0001 to 0007; a release needs
+IDs of its own. Until the engine is connected, `--cable Game=Mic` joins a
+playback device to a recording device (default: Game=Mic, Chat=Stream).
+Game, Chat, Media and Aux were each tested into Mic or Stream: the tone
+came back at full level and pitch with no dropouts and 35-42 ms of delay.
+
+Windows makes new cards defaults by itself (it picked Chat and Silent for
+Communications playback and Stream for both microphone roles). While
+`boombox-vdev` runs, a guard puts back whatever default was there before
+whenever Windows moves one onto a Boom-Box device.
+
 Still open:
 
-- Windows reports some capture "discontinuity" flags (30-40 in 3.6 s)
-  with no audio missing; probably those same resets.
-- When the card first appeared, Windows made it the Communications
-  playback device by itself. Boom-Box would need to correct that.
-- Only one stereo output and one input so far. Next: Game, Chat, Media
-  and Aux outputs, a silent "park" output, and Mic and Stream inputs, then
-  connect it to the engine in place of process loopback.
-- usbip-win2 has to be installed and the card attached at login.
+- Windows reports capture "discontinuity" flags (70-90 in 3.6 s) with no
+  audio missing; probably the harmless pipe resets.
+- Connect the cards to the engine in place of process loopback and the
+  VB-CABLE / Voicemeeter devices, run the server inside Boom-Box, and
+  attach the cards at login.
+- usbip-win2 has to be installed; Boom-Box's installer would need to
+  offer it.
 
 To try it: `boombox-vdev` (add `BOOMBOX_VDEV_TRACE=1` for a request log),
-then `usbip attach -r 127.0.0.1 -b 1-1`, then `vdev-check`, then
-`usbip detach --all`.
+then `usbip attach -r 127.0.0.1 -b 1-1` for each of 1-1 to 1-7, then
+`vdev-check --play Game --record Mic`, then `usbip detach --all`.
 ## Proposed shape (own kernel driver)
 
 Keep the driver as small as possible. It only moves audio between Windows

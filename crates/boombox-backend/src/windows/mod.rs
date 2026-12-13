@@ -14,6 +14,7 @@
 //! heard alongside BoomBox, and the cleaned microphone stays inside BoomBox.
 
 mod policy;
+pub use policy::set_default_endpoint;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
