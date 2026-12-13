@@ -117,9 +117,16 @@ $install.Add_Click({
         $form.Refresh()
         New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
 
-        Get-ChildItem -LiteralPath $source -Force | Where-Object {
-            $_.Name -notmatch '^install-boombox\.ps1$|^Install Boom-Box\.cmd$|^Boom-Box-Setup.*\.zip$'
-        } | Copy-Item -Destination $targetDir -Recurse -Force
+        $skip = '^install-boombox\.ps1$|^Install Boom-Box\.cmd$|^Boom-Box-Setup.*\.zip$'
+        Get-ChildItem -LiteralPath $source -Force | Where-Object { $_.Name -notmatch $skip } |
+            Copy-Item -Destination $targetDir -Recurse -Force
+        # The list of what was installed, so the uninstaller removes exactly
+        # these files and never anything else in the folder.
+        $sourceRoot = (Resolve-Path -LiteralPath $source).Path.TrimEnd('\') + '\'
+        $installed = Get-ChildItem -LiteralPath $source -Recurse -File -Force |
+            Where-Object { $_.DirectoryName -ne $source.TrimEnd('\') -or $_.Name -notmatch $skip } |
+            ForEach-Object { $_.FullName.Substring($sourceRoot.Length) }
+        Set-Content -LiteralPath (Join-Path $targetDir 'installed-files.txt') -Value $installed -Encoding UTF8
 
         $installedExe = Join-Path $targetDir 'boom-box.exe'
         if (-not (Test-Path -LiteralPath $installedExe)) {
@@ -130,7 +137,7 @@ $install.Add_Click({
         New-Item -ItemType Directory -Force -Path $startMenu | Out-Null
         $icon = Join-Path $targetDir 'boombox.ico'
         New-Shortcut -Path (Join-Path $startMenu 'Boom-Box.lnk') -Target $installedExe -Arguments '' -Icon $icon
-        New-Shortcut -Path (Join-Path $startMenu 'Uninstall Boom-Box.lnk') -Target 'powershell.exe' -Arguments "-NoProfile -ExecutionPolicy Bypass -File `"$targetDir\uninstall-boombox.ps1`"" -Icon ''
+        New-Shortcut -Path (Join-Path $startMenu 'Uninstall Boom-Box.lnk') -Target 'powershell.exe' -Arguments "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$targetDir\uninstall-boombox.ps1`"" -Icon ''
         # Command Center is no longer part of Boom-Box: clear what an older
         # version installed.
         $desktopDir = [Environment]::GetFolderPath('Desktop')
