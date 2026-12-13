@@ -60,38 +60,48 @@ Unknowns to test in a small prototype first: latency (USB audio runs in
 1 ms packets over a local socket), how stable the clocks are over hours,
 and how Windows names the endpoints.
 
-### Prototype status (2026-12-13)
+### Prototype status (2026-12-13): it works
 
 `crates/boombox-vdev` is a working USB/IP sound card. With usbip-win2
 0.9.8.1 attached, Windows loads its own `wdma_usb.inf` driver and creates
-"Speakers (Boom-Box Prototype)" and "Microphone (Boom-Box Prototype)", and
-a tone played into the speaker comes back out of the microphone
-(`vdev-check`). Not yet clean:
+"Speakers (Boom-Box Prototype)" and "Line (Boom-Box Prototype)". A 1 kHz
+tone played into the speaker comes back out of the line input intact:
 
-- Windows queues about 100 ms of microphone requests but only one or two
-  playback requests. Completing each playback request exactly on time lets
-  the next one arrive late, and Windows then resets the playback pipe
-  (CLEAR_FEATURE on endpoint 0x01, about 120 times in a 4 s test). The
-  tone comes back too quiet and at the wrong pitch.
-- Tried after a restart (no change from the restart itself):
-  - Completing playback requests 8 ms early, or the moment they arrive
-    (`BOOMBOX_VDEV_SLACK`): the resets stay at about 110 per 4 s, so they
-    are not caused by late requests. Completing at once gave the first
-    correct pitch (1000 Hz, no dropouts), but the level is still about
-    18 dB low.
-  - Three `start_frame` schemes (`BOOMBOX_VDEV_FRAMES=count|echo|clock`):
-    no effect on the resets.
-  - The resets come at a steady rhythm of about 31 ms.
-- Next: record a Windows USB trace (USB hub/port ETW providers, or
-  usbip-win2's own driver trace) during `vdev-check` to see which URB
-  completion Windows' audio driver treats as an error before each reset.
-- Delay measured at about 60-70 ms, mostly the 100 ms microphone queue.
-- When the card appeared, Windows made it the Communications playback
-  device on its own.
+| | Sent | Came back |
+| --- | --- | --- |
+| Length | 2.00 s | 2.00 s |
+| Level | -15.1 dBFS RMS | -15.1 dBFS RMS |
+| Pitch | 1000 Hz | 999 Hz |
+| Dropouts | | 0 |
+| Delay | | about 41 ms |
 
-Run `BOOMBOX_VDEV_TRACE=1 boombox-vdev`, attach with
-`usbip attach -r 127.0.0.1 -b 1-1`, then `vdev-check`.
+What it took, found with a Windows USB trace (USBHUB3 + UCX providers):
 
+- **The recording side must not be a "Microphone".** Described as a
+  microphone (terminal type 0x0201), Windows ran its voice processing on
+  it, which turned the tone into quiet noise. As a line input (0x0603) the
+  audio passes untouched. Boom-Box does its own voice processing anyway.
+- **Playback requests are paced in real time** and completed 8 ms before
+  their audio runs out, so Windows always has the next one ready.
+  Completing them at once let Windows send faster than real time.
+- **The "reset pipe" requests are harmless.** Windows' USB audio driver
+  sends one about every 32 ms on this build. The A50 X gets them too,
+  even when nothing else is happening.
+
+Still open:
+
+- Windows reports some capture "discontinuity" flags (30-40 in 3.6 s)
+  with no audio missing; probably those same resets.
+- When the card first appeared, Windows made it the Communications
+  playback device by itself. Boom-Box would need to correct that.
+- Only one stereo output and one input so far. Next: Game, Chat, Media
+  and Aux outputs, a silent "park" output, and Mic and Stream inputs, then
+  connect it to the engine in place of process loopback.
+- usbip-win2 has to be installed and the card attached at login.
+
+To try it: `boombox-vdev` (add `BOOMBOX_VDEV_TRACE=1` for a request log),
+then `usbip attach -r 127.0.0.1 -b 1-1`, then `vdev-check`, then
+`usbip detach --all`.
 ## Proposed shape (own kernel driver)
 
 Keep the driver as small as possible. It only moves audio between Windows

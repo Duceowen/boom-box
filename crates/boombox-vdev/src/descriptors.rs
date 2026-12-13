@@ -69,8 +69,10 @@ pub fn configuration() -> Vec<u8> {
         &[12u8, 0x24, 0x02, 1, 0x01, 0x01, 0, 2, 0x03, 0x00, 0, 0][..],
         // output terminal 2: speaker, fed by 1
         &[9, 0x24, 0x03, 2, 0x01, 0x03, 0, 1, 0],
-        // input terminal 3: microphone, stereo
-        &[12, 0x24, 0x02, 3, 0x01, 0x02, 0, 2, 0x03, 0x00, 0, 0],
+        // input terminal 3: a line input (0x0603), not a microphone (0x0201).
+        // Windows puts voice processing (noise suppression, auto gain) on
+        // microphones, which mangles a cable's audio.
+        &[12, 0x24, 0x02, 3, 0x03, 0x06, 0, 2, 0x03, 0x00, 0, 0],
         // output terminal 4: USB streaming, fed by 3
         &[9, 0x24, 0x03, 4, 0x01, 0x01, 0, 3, 0],
     ]
