@@ -70,10 +70,12 @@ What you need
   ONNX Runtime and the runtime DLLs. Nothing else to install for it.
 - Per-app channels: a silent device for "Move apps to" on the Settings
   page, for example Voicemeeter Input from the free Voicemeeter (restart
-  Windows after installing it). Keep "Hide each app's own playback" on.
+  Windows after installing it). Keep "Hide each app's own playback" on,
+  and leave each program's own output on "Default".
 - Cleaned microphone in Discord, Teams, OBS...: the free VB-CABLE. Set
-  "Virtual microphone" to CABLE Input in Boom-Box and pick CABLE Output
-  as the microphone in the other program.
+  "Virtual microphone" to CABLE Input in Boom-Box. With "Set as Windows
+  default" on (Settings), CABLE Output becomes the Windows default mic,
+  so leave the other program's input and output on "Default".
 - My voice: a one-time enrollment of a few seconds of speech.
 
 Uninstall: use the Uninstall Boom-Box shortcut or run uninstall-boombox.ps1.

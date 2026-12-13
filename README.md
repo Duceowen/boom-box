@@ -68,7 +68,7 @@ What else you need:
 
 - Windows 11, 64-bit. Windows 10 2004 or later should work, but has not been tested.
 - For per-app channels: a silent virtual device for **Move apps to** (Settings), such as Voicemeeter Input from the free Voicemeeter. Without one, Windows plays each program twice, or Boom-Box has to mute it, which on current Windows 11 also silences it in Boom-Box.
-- For the cleaned microphone in Discord, Teams and the like: the free VB-CABLE. Set **Virtual microphone** to CABLE Input in Boom-Box and pick CABLE Output in the other program.
+- For the cleaned microphone in Discord, Teams and the like: the free VB-CABLE. Set **Virtual microphone** to CABLE Input in Boom-Box. With **Set as Windows default** on, CABLE Output becomes the Windows default microphone, so leave the other program's input and output on **Default**. A program whose output is set to your headset by name plays twice (an echo).
 - The voiceprint model, ONNX Runtime and the C++ runtime DLLs are in the zip. Nothing else needs installing.
 
 Settings are stored in `%APPDATA%\Boom-Box\config.json` and logs in `%LOCALAPPDATA%\Boom-Box\logs\boombox.log`.
