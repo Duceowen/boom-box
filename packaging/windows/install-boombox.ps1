@@ -4,6 +4,12 @@ Add-Type -AssemblyName System.Windows.Forms
 $ErrorActionPreference = 'Stop'
 $source = Split-Path -Parent $MyInvocation.MyCommand.Path
 $defaultDir = Join-Path $env:LOCALAPPDATA 'Programs\Boom-Box'
+# An upgrade keeps the start-with-Windows choices already made (in this
+# installer or in Boom-Box's own Settings).
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$existingRun = Get-ItemProperty -Path $runKey -ErrorAction SilentlyContinue
+$hadStartup = [bool]($existingRun -and $existingRun.'Boom-Box')
+$hadCcStartup = [bool]($existingRun -and $existingRun.'Boom-BoxCommandCenter')
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Install Boom-Box'
@@ -38,8 +44,8 @@ $desktop.AutoSize = $true
 $form.Controls.Add($desktop)
 
 $startup = New-Object System.Windows.Forms.CheckBox
-$startup.Text = 'Start Boom-Box with Windows'
-$startup.Checked = $false
+$startup.Text = 'Start Boom-Box with Windows (in the tray)'
+$startup.Checked = $hadStartup
 $startup.Location = New-Object System.Drawing.Point(20, 120)
 $startup.AutoSize = $true
 $form.Controls.Add($startup)
@@ -53,7 +59,7 @@ $form.Controls.Add($launch)
 
 $ccStartup = New-Object System.Windows.Forms.CheckBox
 $ccStartup.Text = 'Start Command Center with Windows'
-$ccStartup.Checked = $false
+$ccStartup.Checked = $hadCcStartup
 $ccStartup.Location = New-Object System.Drawing.Point(20, 180)
 $ccStartup.AutoSize = $true
 $form.Controls.Add($ccStartup)
@@ -110,6 +116,11 @@ $install.Add_Click({
         $exe = Get-Boom-BoxExe -Root $source
         if (-not $exe) { throw 'Boom-Box executable was not found in this installer folder.' }
 
+        $running = Get-Process -Name 'boom-box', 'boom-box-command-center' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and $_.Path.StartsWith($targetDir, [StringComparison]::OrdinalIgnoreCase) }
+        if ($running) {
+            throw 'Boom-Box is running. Quit it first: right-click its tray icon and choose Quit Boom-Box, then click Install again.'
+        }
         $status.Text = 'Installing…'
         $form.Refresh()
         New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
@@ -140,9 +151,10 @@ $install.Add_Click({
             }
         }
 
-        $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
         if ($startup.Checked) {
-            New-ItemProperty -Path $runKey -Name 'Boom-Box' -Value "`"$installedExe`"" -PropertyType String -Force | Out-Null
+            # --background, as Boom-Box's own setting writes it: start in the
+            # tray, not with the window popping up at every sign-in.
+            New-ItemProperty -Path $runKey -Name 'Boom-Box' -Value "`"$installedExe`" --background" -PropertyType String -Force | Out-Null
         } else {
             Remove-ItemProperty -Path $runKey -Name 'Boom-Box' -ErrorAction SilentlyContinue
         }
