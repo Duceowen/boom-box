@@ -33,6 +33,8 @@ const DEV_NUM: u32 = 2;
 const SPEED_FULL: u32 = 2;
 const EPIPE: i32 = -32;
 const ECONNRESET: i32 = -104;
+/// How long before a playback request's audio runs out it is completed.
+const PLAYBACK_SLACK: Duration = Duration::from_millis(8);
 /// The loopback keeps at most this much audio (200 ms).
 const LOOP_LIMIT: usize = desc::PACKET_BYTES * 200;
 
@@ -311,6 +313,7 @@ fn urbs(mut stream: TcpStream, card: Arc<Card>) -> io::Result<()> {
     let mut next_due: [Option<Instant>; 2] = [None, None];
     let epoch = Instant::now();
     let mut traced = [0u32; 2];
+    let mut counted = [0u32; 2];
     let result = (|| -> io::Result<()> {
         loop {
             let mut header = [0u8; 48];
@@ -370,18 +373,42 @@ fn urbs(mut stream: TcpStream, card: Arc<Card>) -> io::Result<()> {
                             eprintln!("first iso urb ep={ep} dir={direction} packets={} len={length}", packets.len());
                         }
                         let slot = &mut next_due[(ep - 1) as usize];
-                        // Carry on exactly where the last request ended, so
-                        // the stream's frames are back to back. Only after a
-                        // real stall (or on first use) restart from now.
+                        // `slot` is when this stream's audio so far ends on the
+                        // bus clock. A request that arrives in time carries on
+                        // back to back; one that arrives late starts now, as
+                        // on a real bus (and Windows sees the gap honestly).
                         let base = match *slot {
-                            Some(t) if t + Duration::from_millis(50) > now => t,
-                            _ => now,
+                            Some(t) => t.max(now),
+                            None => now,
                         };
-                        due = base + Duration::from_millis(packets.len() as u64);
-                        *slot = Some(due);
+                        let end = base + Duration::from_millis(packets.len() as u64);
+                        *slot = Some(end);
+                        // Recording: complete when the audio has been "captured".
+                        // Playback: complete a little before its audio runs out,
+                        // so Windows can get the next request to us in time.
+                        // Windows keeps only one or two playback requests in
+                        // flight; completing exactly at the end made the next
+                        // one late and Windows reset the pipe each time.
+                        due = if direction == 0 {
+                            end.checked_sub(playback_slack()).unwrap_or(now).max(now)
+                        } else {
+                            end
+                        };
                         // USB frame numbers come from one bus clock (1 ms per
                         // frame), not a counter shared by the two streams.
-                        let start_frame = (base.saturating_duration_since(epoch).as_millis() as u32).wrapping_add(1000);
+                        let start_frame = match frame_mode() {
+                            // Echo what Windows sent (always 0 with ASAP).
+                            FrameMode::Echo => word(7),
+                            // Per-stream counter: back to back from 0.
+                            FrameMode::Count => {
+                                let c = &mut counted[(ep - 1) as usize];
+                                let f = *c;
+                                *c = c.wrapping_add(packets.len() as u32);
+                                f
+                            }
+                            // One bus clock, 1 ms per frame.
+                            FrameMode::Clock => (base.saturating_duration_since(epoch).as_millis() as u32).wrapping_add(1000),
+                        };
                         if direction == 0 {
                             for p in &packets {
                                 let start = p.offset as usize;
@@ -426,6 +453,36 @@ fn urbs(mut stream: TcpStream, card: Arc<Card>) -> io::Result<()> {
     }
     let _ = sender.join();
     result
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum FrameMode {
+    Echo,
+    Count,
+    Clock,
+}
+
+/// BOOMBOX_VDEV_FRAMES=echo|count|clock picks the start_frame scheme (an
+/// experiment: usbip-win2 hands it straight to Windows' audio driver).
+fn frame_mode() -> FrameMode {
+    static MODE: std::sync::OnceLock<FrameMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("BOOMBOX_VDEV_FRAMES").as_deref() {
+        Ok("echo") => FrameMode::Echo,
+        Ok("clock") => FrameMode::Clock,
+        _ => FrameMode::Count,
+    })
+}
+
+/// BOOMBOX_VDEV_SLACK=<ms> overrides PLAYBACK_SLACK (an experiment).
+fn playback_slack() -> Duration {
+    static SLACK: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *SLACK.get_or_init(|| {
+        std::env::var("BOOMBOX_VDEV_SLACK")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map(Duration::from_millis)
+            .unwrap_or(PLAYBACK_SLACK)
+    })
 }
 
 /// Set BOOMBOX_VDEV_TRACE=1 to print every control request.
@@ -551,22 +608,28 @@ mod tests {
         let n = 8u32;
         let size = desc::PACKET_BYTES as u32;
         let audio: Vec<u8> = (0..n * size).map(|i| (i % 251) as u8).collect();
+        // Three requests in a row, each sent once the last completes, as
+        // Windows does. They finish a little early but still in real time:
+        // the third ends 24 ms in, so it completes at 24 - slack.
         let started = Instant::now();
-        let mut out = submit(3, 0, 1, n * size, n, [0; 8]);
-        out.extend(&audio);
-        for i in 0..n {
-            for v in [i * size, size, 0, 0] {
-                put_u32(&mut out, v);
+        for round in 0..3u32 {
+            let mut out = submit(3 + round, 0, 1, n * size, n, [0; 8]);
+            out.extend(&audio);
+            for i in 0..n {
+                for v in [i * size, size, 0, 0] {
+                    put_u32(&mut out, v);
+                }
             }
+            stream.write_all(&out).unwrap();
+            let (seq, status, _, packets) = read_ret(&mut stream, false);
+            assert_eq!((seq, status, packets), (3 + round, 0, n));
         }
-        stream.write_all(&out).unwrap();
-        let (seq, status, _, packets) = read_ret(&mut stream, false);
-        assert_eq!((seq, status, packets), (3, 0, n));
         let took = started.elapsed();
-        assert!(took >= Duration::from_millis(7), "completed too early: {took:?}");
+        let floor = Duration::from_millis(3 * n as u64) - PLAYBACK_SLACK - Duration::from_millis(1);
+        assert!(took >= floor, "playback ran faster than real time: {took:?}");
 
-        // Record the same 8 ms back.
-        let mut ask = submit(4, 1, 2, n * size, n, [0; 8]);
+        // Record the first 8 ms back.
+        let mut ask = submit(9, 1, 2, n * size, n, [0; 8]);
         for i in 0..n {
             for v in [i * size, size, 0, 0] {
                 put_u32(&mut ask, v);
@@ -574,7 +637,7 @@ mod tests {
         }
         stream.write_all(&ask).unwrap();
         let (seq, status, data, packets) = read_ret(&mut stream, true);
-        assert_eq!((seq, status, packets), (4, 0, n));
+        assert_eq!((seq, status, packets), (9, 0, n));
         assert_eq!(data, audio, "the microphone did not return what was played");
     }
 }

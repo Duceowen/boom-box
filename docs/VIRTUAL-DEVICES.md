@@ -73,9 +73,18 @@ a tone played into the speaker comes back out of the microphone
   the next one arrive late, and Windows then resets the playback pipe
   (CLEAR_FEATURE on endpoint 0x01, about 120 times in a 4 s test). The
   tone comes back too quiet and at the wrong pitch.
-- Next to try: complete playback requests a little early (keep a few ms of
-  slack, as a real controller's schedule does), and report `start_frame`
-  values that a real bus would give (Windows always uses ASAP here).
+- Tried after a restart (no change from the restart itself):
+  - Completing playback requests 8 ms early, or the moment they arrive
+    (`BOOMBOX_VDEV_SLACK`): the resets stay at about 110 per 4 s, so they
+    are not caused by late requests. Completing at once gave the first
+    correct pitch (1000 Hz, no dropouts), but the level is still about
+    18 dB low.
+  - Three `start_frame` schemes (`BOOMBOX_VDEV_FRAMES=count|echo|clock`):
+    no effect on the resets.
+  - The resets come at a steady rhythm of about 31 ms.
+- Next: record a Windows USB trace (USB hub/port ETW providers, or
+  usbip-win2's own driver trace) during `vdev-check` to see which URB
+  completion Windows' audio driver treats as an error before each reset.
 - Delay measured at about 60-70 ms, mostly the 100 ms microphone queue.
 - When the card appeared, Windows made it the Communications playback
   device on its own.
