@@ -709,9 +709,12 @@ impl ControlState {
             .map(|devices| devices.clone())
             .unwrap_or_default();
         let mic_cable = lock_string(&shared.mic_cable);
-        let mic_cable_available = outputs
-            .iter()
-            .any(|device| device.name == mic_cable && looks_like_user_cable(&device.description));
+        // With Boom-Box's own devices up, the cleaned microphone goes to
+        // Boom-Box Mic only, and not into a VB-CABLE as well.
+        let mic_cable_available = boombox_silent_in(shared, &outputs).is_none()
+            && outputs
+                .iter()
+                .any(|device| device.name == mic_cable && looks_like_user_cable(&device.description));
         Self {
             dsp: shared
                 .dsp
@@ -734,7 +737,7 @@ impl ControlState {
             playback_id: lock_string(&shared.playback_id),
             sidetone_output: lock_string(&shared.sidetone_output),
             stream_device: lock_string(&shared.stream_device),
-            park_device: lock_string(&shared.park_device),
+            park_device: park_id(shared),
             available_outputs: outputs.into_iter().map(|device| device.name).collect(),
             mic_cable_available,
         }
@@ -1846,6 +1849,9 @@ fn apply_host(pid: u32, members: &[u32], host: &mut HostState, silence: bool, pa
             let _ = policy::set_session_mute(member, false);
             let moved = policy::set_process_render_device(member, (!want.is_empty()).then_some(want));
             if moved.is_ok() {
+                log::info!("moved pid {member} to {}", if want.is_empty() { "its default output" } else { want });
+            }
+            if moved.is_ok() {
                 host.moved_to.insert(member, want.to_string());
             }
             moved
@@ -2075,7 +2081,7 @@ fn scan_captures(
     // headphones nor the cable the microphone plays into; otherwise they would
     // be heard twice, or end up in the microphone.
     let park = {
-        let wanted = lock_string(&shared.park_device);
+        let wanted = park_id(shared);
         let headphones = lock_string(&shared.output_device);
         let mic_cable = lock_string(&shared.mic_cable);
         if !wanted.is_empty() && wanted != headphones && wanted != mic_cable && device_exists(&wanted, false) {
@@ -3304,7 +3310,7 @@ fn diagnostic(shared: &Shared) -> String {
 fn sync_windows_default(shared: &Shared, applied: &mut bool) {
     let want = shared.make_default.load(Ordering::Relaxed);
     let mix_only = shared.silence_apps.load(Ordering::Relaxed);
-    let sink = lock_string(&shared.park_device);
+    let sink = park_id(shared);
     let playback = lock_string(&shared.playback_id);
     let playback = if playback.is_empty() {
         current_default(false, wasapi::Role::Multimedia).unwrap_or_default()
@@ -3373,6 +3379,25 @@ fn sync_windows_default(shared: &Shared, applied: &mut bool) {
     *applied = true;
 }
 
+/// Where programs are moved to so they are not heard twice: Boom-Box Silent
+/// while Boom-Box's own devices are up, else the "Move apps to" device
+/// from Settings (for example Voicemeeter Input).
+fn park_id(shared: &Shared) -> String {
+    let outputs = shared.outputs.lock().map(|devices| devices.clone()).unwrap_or_default();
+    boombox_silent_in(shared, &outputs).unwrap_or_else(|| lock_string(&shared.park_device))
+}
+
+fn boombox_silent_in(shared: &Shared, outputs: &[AudioDevice]) -> Option<String> {
+    if !shared.virtual_devices.load(Ordering::Relaxed) {
+        return None;
+    }
+    let wanted = format!("({})", vdev::SILENT_DEVICE);
+    outputs
+        .iter()
+        .find(|device| device.description.contains(&wanted))
+        .map(|device| device.name.clone())
+}
+
 /// The recording device other programs should use as the microphone:
 /// "Line (Boom-Box Mic)" while Boom-Box's own devices are on, else the
 /// recording side of the microphone cable.
@@ -3421,7 +3446,7 @@ fn not_a_real_mic(id: &str, shared: &Shared) -> bool {
     if cable_capture_id(shared).as_deref() == Some(id) || boombox_mic_id(shared).as_deref() == Some(id) {
         return true;
     }
-    let park = lock_string(&shared.park_device);
+    let park = park_id(shared);
     match (endpoint_name(id), endpoint_name(&park)) {
         (Some(mic), Some(park)) => same_adapter(&mic, &park),
         _ => false,
@@ -3450,7 +3475,7 @@ fn remember_defaults(shared: &Shared) {
             }
         }
     }
-    let sink = lock_string(&shared.park_device);
+    let sink = park_id(shared);
     fill(
         &shared.saved_console,
         false,
@@ -3485,7 +3510,7 @@ fn restore_windows_defaults(shared: &Shared) {
     let multimedia = lock_string(&shared.saved_multimedia);
     let comms = lock_string(&shared.saved_comms_playback);
     let mic = lock_string(&shared.saved_comms_capture);
-    let sink = lock_string(&shared.park_device);
+    let sink = park_id(shared);
     let playback = lock_string(&shared.playback_id);
     let playback = if playback.is_empty() {
         current_default(false, wasapi::Role::Multimedia).unwrap_or_default()
