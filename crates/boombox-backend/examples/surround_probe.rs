@@ -38,6 +38,7 @@ mod probe {
             [mode, device] if mode == "play" => play(device, Duration::from_secs(8)),
             [mode] if mode == "formats" => formats(),
             [mode] if mode == "clocks" => clocks(),
+            [mode] if mode == "periods" => periods(),
             [mode, pid, secs, file] if mode == "record" => {
                 record(pid.parse().expect("a process id"), secs.parse().expect("seconds"), file)
             }
@@ -192,6 +193,33 @@ mod probe {
         wav.extend_from_slice(&data);
         std::fs::write(file, wav).expect("write the file");
         println!("saved {:.1} s to {file}", data.len() as f64 / 8.0 / RATE as f64);
+    }
+
+    /// `surround_probe periods`: the shared-mode engine periods each device
+    /// allows (smaller means less delay), in frames and milliseconds.
+    fn periods() {
+        let _ = wasapi::initialize_mta();
+        let enumerator = DeviceEnumerator::new().expect("device enumerator");
+        for direction in [Direction::Render, Direction::Capture] {
+            let collection = enumerator.get_device_collection(direction).expect("devices");
+            for index in 0..collection.get_nbr_devices().expect("device count") {
+                let Ok(device) = collection.get_device_at_index(index) else { continue };
+                let name = device.get_friendlyname().unwrap_or_default();
+                if !name.contains("A50") && !name.contains("Boom-Box") {
+                    continue;
+                }
+                let Ok(client) = device.get_iaudioclient() else { continue };
+                let Ok(mix) = client.get_mixformat() else { continue };
+                let rate = mix.get_samplespersec() as f32 / 1000.0;
+                match client.get_shared_mode_engine_period(&mix) {
+                    Ok(p) => println!(
+                        "{name:<45} default {} ({:.2} ms)  min {} ({:.2} ms)  step {}",
+                        p.default, p.default as f32 / rate, p.min, p.min as f32 / rate, p.fundamental
+                    ),
+                    Err(err) => println!("{name:<45} {err}"),
+                }
+            }
+        }
     }
 
     /// `surround_probe clocks`: play silence to every playback device at once
