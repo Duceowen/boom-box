@@ -3307,6 +3307,12 @@ fn diagnostic(shared: &Shared) -> String {
     )
 }
 
+/// Removes a running program's own default playback device, so it follows
+/// the Windows default again.
+pub fn clear_app_device(pid: u32) -> Result<(), String> {
+    policy::set_process_render_device(pid, None)
+}
+
 fn sync_windows_default(shared: &Shared, applied: &mut bool) {
     let want = shared.make_default.load(Ordering::Relaxed);
     let mix_only = shared.silence_apps.load(Ordering::Relaxed);

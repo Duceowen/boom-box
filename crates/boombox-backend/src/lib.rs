@@ -34,4 +34,4 @@ pub use linux::{set_start_on_login, Session};
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub use unsupported::{set_start_on_login, Session};
 #[cfg(target_os = "windows")]
-pub use windows::{set_start_on_login, Session};
+pub use windows::{clear_app_device, set_start_on_login, Session};
