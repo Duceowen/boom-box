@@ -81,7 +81,10 @@ What you need
   "Virtual microphone" to CABLE Input in Boom-Box. With "Set as Windows
   default" on (Settings), CABLE Output becomes the Windows default mic,
   so leave the other program's input and output on "Default".
-- My voice: a one-time enrollment of a few seconds of speech.
+- My voice: a one-time enrollment of about 12 seconds of reading aloud.
+- Optional, Boom-Box devices (Settings): the free usbip-win2. Boom-Box then
+  adds its own Game, Chat, Media, Aux, Mic and Stream devices, with no
+  virtual cable needed. Off by default.
 
 Uninstall: use the Uninstall Boom-Box shortcut or run uninstall-boombox.ps1.
 '@
