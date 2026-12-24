@@ -5,7 +5,7 @@
 //!
 //! This is not a laboratory spectrum analyzer. It is a cascade of one-pole
 //! low-pass filters; subtracting adjacent outputs gives a useful "where is the
-//! energy" view for diagnosing hiss, rumble, and sidetone feedback.
+//! energy" view for diagnosing hiss and rumble.
 
 const CUTOFFS: [f32; 10] = [
     80.0, 160.0, 320.0, 640.0, 1_250.0, 2_500.0, 5_000.0, 8_000.0, 12_000.0, 18_000.0,

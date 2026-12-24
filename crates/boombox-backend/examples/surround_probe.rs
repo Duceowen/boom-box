@@ -37,6 +37,7 @@ mod probe {
         match args.as_slice() {
             [mode, device] if mode == "play" => play(device, Duration::from_secs(8)),
             [mode] if mode == "formats" => formats(),
+            [mode] if mode == "effects" => effects(),
             [mode] if mode == "clocks" => clocks(),
             [mode] if mode == "periods" => periods(),
             [mode, pid, secs, file] if mode == "record" => {
@@ -107,6 +108,41 @@ mod probe {
 
     /// For each playback device: its shared channel count, and whether its
     /// driver says it can take 7.1 (asked in exclusive mode; nothing is opened).
+    /// Which voice effects Windows runs on each microphone, opened the normal
+    /// way and raw. Records nothing.
+    fn effects() {
+        let _ = wasapi::initialize_mta();
+        let list = DeviceEnumerator::new().unwrap().get_device_collection(Direction::Capture).unwrap();
+        for device in list.into_iter() {
+            let device = device.unwrap();
+            println!("{}", device.get_friendlyname().unwrap_or_default());
+            for (name, category, raw) in [
+                ("normal", wasapi::StreamCategory::Other, false),
+                ("call", wasapi::StreamCategory::Communications, false),
+                ("raw", wasapi::StreamCategory::Other, true),
+            ] {
+                let result = (|| -> Result<String, String> {
+                    let mut client = device.get_iaudioclient().map_err(|e| e.to_string())?;
+                    let mut props = wasapi::AudioClientProperties::new().set_category(category);
+                    if raw {
+                        props = props.set_option(wasapi::StreamOption::Raw);
+                    }
+                    client.set_properties(props).map_err(|e| e.to_string())?;
+                    let format = WaveFormat::new(32, 32, SampleType::Float, 48_000, 2, None);
+                    let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 200_000 };
+                    client.initialize_client(&format, Direction::Capture, mode, None).map_err(|e| e.to_string())?;
+                    let found = client
+                        .get_audio_effects_manager()
+                        .and_then(|manager| manager.get_audio_effects())
+                        .map_err(|e| e.to_string())?
+                        .unwrap_or_default();
+                    Ok(found.iter().map(|e| format!("{:?} on={}", e.id, e.state.0)).collect::<Vec<_>>().join(", "))
+                })();
+                println!("  {name:7} {result:?}");
+            }
+        }
+    }
+
     fn formats() {
         let _ = wasapi::initialize_mta();
         let enumerator = DeviceEnumerator::new().expect("device enumerator");

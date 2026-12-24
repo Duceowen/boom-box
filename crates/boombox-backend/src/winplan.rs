@@ -78,7 +78,118 @@ const CLOCK_DEADBAND_FRAMES: isize = 16;
 const CONCEAL_HISTORY: usize = 512;
 const CONCEAL_LOOP: usize = 240;
 
+/// Input frames each output frame is worked out from.
+const TAPS: usize = 16;
+/// Of those, how many come before `current`.
+const TAPS_BEFORE: usize = TAPS / 2 - 1;
+/// Read positions worked out between two input frames.
+const PHASES: usize = 512;
+
+/// Weights for reading between samples: a windowed sinc. The straight line
+/// between two samples this replaces lost up to 2 dB at 10 kHz and 6 dB at
+/// 16 kHz, coming and going as the clocks slid past each other, and the
+/// microphone passes through two of these: a dull, telephone-like voice.
+fn sinc_table() -> &'static [[f32; TAPS]] {
+    static TABLE: std::sync::OnceLock<Vec<[f32; TAPS]>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        (0..=PHASES)
+            .map(|phase| {
+                let offset = phase as f64 / PHASES as f64;
+                let weights: [f64; TAPS] = std::array::from_fn(|tap| {
+                    let x = tap as f64 - TAPS_BEFORE as f64 - offset;
+                    let angle = std::f64::consts::PI * x;
+                    let sinc = if x.abs() < 1.0e-9 { 1.0 } else { angle.sin() / angle };
+                    let edge = (angle / (TAPS / 2) as f64).cos();
+                    sinc * (0.5 + 0.5 * edge)
+                });
+                // The same total at every position, or steady sound would ripple.
+                let total: f64 = weights.iter().sum();
+                std::array::from_fn(|tap| (weights[tap] / total) as f32)
+            })
+            .collect()
+    })
+}
+
+/// The sound at the read position, between `current` and `next`.
+fn between(
+    table: &[[f32; TAPS]],
+    past: &[[f32; 2]; TAPS_BEFORE],
+    current: [f32; 2],
+    next: [f32; 2],
+    position: f64,
+    source: &FrameSource,
+) -> [f32; 2] {
+    if position == 0.0 {
+        return current;
+    }
+    let at = position * PHASES as f64;
+    let phase = (at as usize).min(PHASES - 1);
+    let part = (at - phase as f64) as f32;
+    let (low, high) = (&table[phase], &table[phase + 1]);
+    let mut out = [0.0f32; 2];
+    let mut newest = next;
+    for tap in 0..TAPS {
+        let frame = if tap < TAPS_BEFORE {
+            past[tap]
+        } else if tap == TAPS_BEFORE {
+            current
+        } else {
+            // Past the end of the queue the last frame is held.
+            if tap > TAPS_BEFORE + 1 {
+                newest = source.peek(tap - TAPS_BEFORE - 2).unwrap_or(newest);
+            }
+            newest
+        };
+        let weight = low[tap] + (high[tap] - low[tap]) * part;
+        out[0] += frame[0] * weight;
+        out[1] += frame[1] * weight;
+    }
+    out
+}
+
+/// The queued samples being read, in stereo frames. `pending` is a left
+/// sample whose right half had not arrived last time.
+struct FrameSource<'a> {
+    first: &'a [f32],
+    second: &'a [f32],
+    pending: Option<f32>,
+    consumed: usize,
+}
+
+impl FrameSource<'_> {
+    fn sample(&self, ahead: usize) -> Option<f32> {
+        let at = self.consumed + ahead;
+        self.first.get(at).or_else(|| self.second.get(at - self.first.len())).copied()
+    }
+
+    /// The frame `ahead` of the next one, without taking it.
+    fn peek(&self, ahead: usize) -> Option<[f32; 2]> {
+        match self.pending {
+            Some(left) if ahead == 0 => Some([left, self.sample(0)?]),
+            Some(_) => Some([self.sample(ahead * 2 - 1)?, self.sample(ahead * 2)?]),
+            None => Some([self.sample(ahead * 2)?, self.sample(ahead * 2 + 1)?]),
+        }
+    }
+
+    fn take(&mut self) -> Option<[f32; 2]> {
+        if let Some(frame) = self.peek(0) {
+            self.consumed += 2 - usize::from(self.pending.take().is_some());
+            return Some(frame);
+        }
+        if self.pending.is_none() {
+            if let Some(left) = self.sample(0) {
+                self.pending = Some(left);
+                self.consumed += 1;
+            }
+        }
+        None
+    }
+}
+
 pub struct ClockBuffer {
+    /// The frames played before `current`, oldest first.
+    past: [[f32; 2]; TAPS_BEFORE],
+    table: &'static [[f32; TAPS]],
     consumer: Consumer<f32>,
     position: f64,
     current: [f32; 2],
@@ -117,6 +228,8 @@ const CLOCK_SHRINK_AFTER_FRAMES: usize = 48_000 * 60;
 impl ClockBuffer {
     pub fn new(consumer: Consumer<f32>, drift_enabled: bool) -> Self {
         Self {
+            past: [[0.0; 2]; TAPS_BEFORE],
+            table: sinc_table(),
             consumer,
             position: 0.0,
             current: [0.0; 2],
@@ -234,43 +347,17 @@ impl ClockBuffer {
             return 0;
         };
         let (first, second) = chunk.as_slices();
-        let mut first = first;
-        let mut second = second;
-        let mut pending_left = self.pending_left.take();
-        let mut consumed = 0;
-        let mut pop_sample = || {
-            if let Some((sample, rest)) = first.split_first() {
-                first = rest;
-                consumed += 1;
-                return Some(*sample);
-            }
-            if let Some((sample, rest)) = second.split_first() {
-                second = rest;
-                consumed += 1;
-                return Some(*sample);
-            }
-            None
-        };
-        let mut next_frame = || {
-            let left = match pending_left.take() {
-                Some(left) => left,
-                None => pop_sample()?,
-            };
-            let Some(right) = pop_sample() else {
-                pending_left = Some(left);
-                return None;
-            };
-            Some([left, right])
-        };
+        let mut source = FrameSource { first, second, pending: self.pending_left.take(), consumed: 0 };
 
         let mut underrun = false;
         if self.primed && self.exhausted {
             if available_frames >= self.reprime {
-                if let Some(frame) = next_frame() {
+                if let Some(frame) = source.take() {
+                    self.past = [frame; TAPS_BEFORE];
                     self.current = frame;
                     self.position = 0.0;
                     self.tail_left = 0;
-                    if let Some(next) = next_frame() {
+                    if let Some(next) = source.take() {
                         self.next = next;
                         self.exhausted = false;
                     } else {
@@ -283,10 +370,11 @@ impl ClockBuffer {
         }
         if !self.primed {
             if available_frames >= self.reprime {
-                if let Some(current) = next_frame() {
+                if let Some(current) = source.take() {
+                    self.past = [current; TAPS_BEFORE];
                     self.current = current;
                     self.position = 0.0;
-                    if let Some(next) = next_frame() {
+                    if let Some(next) = source.take() {
                         self.next = next;
                         self.exhausted = false;
                     } else {
@@ -324,9 +412,7 @@ impl ClockBuffer {
                 }
                 continue;
             }
-            let t = self.position as f32;
-            let left = self.current[0] + (self.next[0] - self.current[0]) * t;
-            let right = self.current[1] + (self.next[1] - self.current[1]) * t;
+            let [left, right] = between(self.table, &self.past, self.current, self.next, self.position, &source);
             output[written * 2] = left;
             output[written * 2 + 1] = right;
             self.history[self.history_at] = [left, right];
@@ -336,8 +422,10 @@ impl ClockBuffer {
             self.position += self.ratio;
             while self.position >= 1.0 {
                 self.position -= 1.0;
+                self.past.rotate_left(1);
+                self.past[TAPS_BEFORE - 1] = self.current;
                 self.current = self.next;
-                if let Some(next) = next_frame() {
+                if let Some(next) = source.take() {
                     self.next = next;
                 } else {
                     self.next = self.current;
@@ -348,10 +436,9 @@ impl ClockBuffer {
             }
         }
 
-        drop(next_frame);
-        drop(pop_sample);
+        let consumed = source.consumed;
+        self.pending_left = source.pending;
         chunk.commit(consumed);
-        self.pending_left = pending_left;
         if self.grow_to > 0 {
             if underrun && was_playing {
                 self.target = (self.target + CLOCK_GROW_STEP).min(self.grow_to);
@@ -415,6 +502,7 @@ impl ClockBuffer {
 
     fn reset_interpolation(&mut self) {
         self.position = 0.0;
+        self.past = [[0.0; 2]; TAPS_BEFORE];
         self.current = [0.0; 2];
         self.next = [0.0; 2];
         self.last_output = [0.0; 2];
@@ -939,6 +1027,41 @@ mod tests {
         for _ in 0..CLOCK_REPRIME_FRAMES {
             producer.push(left).unwrap();
             producer.push(right).unwrap();
+        }
+    }
+
+    #[test]
+    fn matching_two_clocks_keeps_the_treble() {
+        // A source 0.3% fast, so the read position slides through every spot
+        // between two samples. Straight lines lost 2 to 6 dB here.
+        for freq in [1_000.0f64, 8_000.0, 12_000.0, 16_000.0] {
+            let (mut producer, consumer) = RingBuffer::new(48_000);
+            let mut clock = ClockBuffer::new(consumer, true).with_target(1_440);
+            let mut sent = 0u64;
+            let mut owed = 0.0f64;
+            let mut out = vec![0.0f32; 960];
+            let (mut quietest, mut loudest) = (f64::MAX, 0.0f64);
+            for block in 0..600 {
+                owed += 480.0 * 1.003 + if block == 0 { 1_440.0 } else { 0.0 };
+                while owed >= 1.0 {
+                    let s = (std::f64::consts::TAU * freq * sent as f64 / 48_000.0).sin() as f32 * 0.5;
+                    let _ = producer.push(s);
+                    let _ = producer.push(s);
+                    sent += 1;
+                    owed -= 1.0;
+                }
+                assert_eq!(clock.read(&mut out), 480);
+                if block > 100 {
+                    // Short stretches: the loss comes and goes with the position.
+                    for piece in out.chunks(240) {
+                        let power = piece.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / piece.len() as f64;
+                        quietest = quietest.min(power);
+                        loudest = loudest.max(power);
+                    }
+                }
+            }
+            let db = |power: f64| 10.0 * (power / 0.125).log10();
+            assert!(db(quietest) > -0.5 && db(loudest) < 0.5, "{freq} Hz: {:.2} to {:.2} dB", db(quietest), db(loudest));
         }
     }
 

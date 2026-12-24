@@ -216,6 +216,9 @@ struct MicChain {
     pregain: PreGain,
     /// Brings the finished voice up to call level.
     level: VoiceLevel,
+    /// Evens out the leveled voice, so it can be loud without leaning on the
+    /// limiter.
+    finish: Compressor,
     /// Keeps the boosted voice from overloading the cleaner on loud words.
     pre_limit: f32,
     eq: StereoEq,
@@ -231,6 +234,10 @@ struct MicChain {
     mono: Vec<f32>,
     targeted: Vec<f32>,
     cleaned: Vec<f32>,
+    limiter: boombox_dsp::Limiter,
+    /// The same for the copy that goes to the stream, which has its own level.
+    stream_limiter: boombox_dsp::Limiter,
+    stream_voice: Vec<f32>,
 }
 
 /// Brings a quiet microphone up to the level the voice models expect, before
@@ -292,6 +299,10 @@ impl PreGain {
             let desired = (0.12 / self.reference.max(1.0e-4)).clamp(1.0, db_to_lin(30.0));
             let coeff = if desired < self.gain { self.down } else { self.up };
             self.gain += (desired - self.gain) * coeff;
+        }
+        // A quiet microphone's soft word starts sit under that line too. Once
+        // the usual level is known, a sound within 26 dB of it is still speech.
+        if self.env > (self.reference * 0.05).clamp(0.000_8, 0.003) && self.reference > 0.0 {
             self.quiet_samples = 0;
         } else {
             self.quiet_samples = self.quiet_samples.saturating_add(1);
@@ -326,11 +337,11 @@ struct VoiceLevel {
 }
 
 impl VoiceLevel {
-    /// Usual speech peaks land near -10.5 dBFS: about -18 dBFS average.
-    const TARGET: f32 = 0.3;
+    /// Usual speech peaks land near -8 dBFS. `call_compressor` comes after.
+    const TARGET: f32 = 0.4;
     /// Below this (-40 dBFS) it is not speech; learn nothing.
     const SPEECH: f32 = 0.01;
-    const MAX_DB: f32 = 15.0;
+    const MAX_DB: f32 = 20.0;
 
     fn new(sample_rate: f32) -> Self {
         Self {
@@ -402,6 +413,7 @@ impl Mixer {
                 compressor: Compressor::new(SAMPLE_RATE),
                 pregain: PreGain::new(SAMPLE_RATE),
             level: VoiceLevel::new(SAMPLE_RATE),
+            finish: call_compressor(),
                 pre_limit: 1.0,
                 eq: StereoEq::new(SAMPLE_RATE),
                 highpass: boombox_dsp::Biquad::identity(),
@@ -415,6 +427,9 @@ impl Mixer {
                 mono: vec![0.0; frames],
                 targeted: vec![0.0; frames],
                 cleaned: vec![0.0; frames],
+                limiter: boombox_dsp::Limiter::new(SAMPLE_RATE),
+                stream_limiter: boombox_dsp::Limiter::new(SAMPLE_RATE),
+                stream_voice: Vec::new(),
             },
             scratch: vec![0.0; frames * 2],
             headphone: boombox_dsp::HeadphoneChain::new(SAMPLE_RATE),
@@ -770,6 +785,7 @@ impl Mixer {
             .target
             .process(&self.mic.cleaned[..frames], &mut self.mic.targeted[..frames]);
 
+        self.mic.stream_voice.resize(frames * 2, 0.0);
         for frame in 0..frames {
             let i = frame * 2;
             let cleaned = self.mic.targeted[frame];
@@ -783,23 +799,35 @@ impl Mixer {
             let gate = self.mic.gate.gain_for(sidechain);
             // Compressor follows the cleaned voice, not the raw room, so it does
             // not stack a second cut on top of the model.
-            let comp = self.mic.compressor.gain_for(cleaned.abs());
-            let shaped = cleaned * gate * comp;
+            // The equalizer comes first: a boomy headset otherwise has its bass
+            // working the compressor, and an EQ change would change the call level.
+            let (toned, _) = self.mic.eq.process_pair(cleaned, cleaned);
+            let comp = self.mic.compressor.gain_for(toned.abs());
+            let shaped = toned * gate * comp;
             let level = if cleaning || params.mic.auto_level {
-                self.mic.level.gain_for(shaped)
+                let level = self.mic.level.gain_for(shaped);
+                level * self.mic.finish.gain_for((shaped * level).abs())
             } else {
                 1.0
             };
-            let (left, right) = self.mic.eq.process_pair(shaped * level, shaped * level);
+            let (left, right) = (shaped * level, shaped * level);
             self.mic.gain += (mic_target - self.mic.gain) * self.gain_coeff;
             self.mic.stream_gain += (mic_stream_target - self.mic.stream_gain) * self.gain_coeff;
-            stream[i] += left * self.mic.stream_gain;
-            stream[i + 1] += right * self.mic.stream_gain;
-            let left = safety_limit(left * self.mic.gain);
-            let right = safety_limit(right * self.mic.gain);
-            mic_out[i] = left;
-            mic_out[i + 1] = right;
-            peaks.mic = peaks.mic.max(left.abs()).max(right.abs());
+            self.mic.stream_voice[i] = finite(left * self.mic.stream_gain);
+            self.mic.stream_voice[i + 1] = finite(right * self.mic.stream_gain);
+            mic_out[i] = finite(left * self.mic.gain);
+            mic_out[i + 1] = finite(right * self.mic.gain);
+        }
+        // Turns a peak down 1.5 ms before it arrives. The curve this replaces
+        // bent every sample, not only the loud ones: 1 to 4% distortion on
+        // ordinary speech at call level.
+        self.mic.limiter.process(&mut mic_out[..frames * 2], MIC_CEILING);
+        self.mic.stream_limiter.process(&mut self.mic.stream_voice, MIC_CEILING);
+        for (mix, voice) in stream.iter_mut().zip(&self.mic.stream_voice) {
+            *mix += *voice;
+        }
+        for sample in mic_out.iter() {
+            peaks.mic = peaks.mic.max(sample.abs());
         }
 
         if !params.stream_mix {
@@ -833,14 +861,31 @@ impl Default for Mixer {
     }
 }
 
-/// Soft ceiling at about −1 dBFS. Quiet speech is left alone. A hot sample
-/// bends toward the ceiling instead of wrapping past full scale.
-fn safety_limit(sample: f32) -> f32 {
-    const CEILING: f32 = 0.891_250_94;
-    if !sample.is_finite() {
-        return 0.0;
-    }
-    CEILING * (sample / CEILING).tanh()
+/// Speech straight off the leveler has peaks 18 dB over its average, so it can
+/// only be as loud as the peaks allow. Call apps' own gain controls squeeze it
+/// too; this is a gentle version of that.
+fn call_compressor() -> Compressor {
+    let mut compressor = Compressor::new(SAMPLE_RATE);
+    compressor.set(
+        &boombox_dsp::CompressorParams {
+            enabled: true,
+            threshold_db: -22.0,
+            ratio: 3.0,
+            attack_ms: 3.0,
+            release_ms: 120.0,
+            makeup_db: 10.5,
+            knee_db: 8.0,
+        },
+        SAMPLE_RATE,
+    );
+    compressor
+}
+
+/// The loudest the microphone may get: -1 dBFS.
+const MIC_CEILING: f32 = 0.891_250_94;
+
+fn finite(sample: f32) -> f32 {
+    if sample.is_finite() { sample } else { 0.0 }
 }
 
 /// Linear below the knee, then a curve that approaches `ceiling` and never
@@ -1389,6 +1434,17 @@ mod pregain_tests {
             loud.gain_for(s);
         }
         assert!((loud.gain - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_call_compressor_lifts_speech_more_than_its_peaks() {
+        let gain = |level: f32| {
+            let mut finish = call_compressor();
+            (0..48_000).fold(1.0, |_, _| finish.gain_for(level))
+        };
+        let (soft, loud) = (boombox_dsp::lin_to_db(gain(0.03)), boombox_dsp::lin_to_db(gain(0.4)));
+        assert!(soft > 9.0, "soft speech got {soft} dB");
+        assert!(loud < soft - 6.0, "peaks got {loud} dB, soft speech {soft} dB");
     }
 
     #[test]

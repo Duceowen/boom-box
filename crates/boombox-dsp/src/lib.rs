@@ -12,7 +12,6 @@
 
 mod biquad;
 mod dynamics;
-mod echo;
 mod eq;
 mod headphone;
 mod speaker;
@@ -23,10 +22,9 @@ mod voxlock;
 
 pub use biquad::{Biquad, FilterKind};
 pub use dynamics::{AutoLeveler, Compressor, CompressorParams, Gate, GateParams};
-pub use echo::AcousticEchoCanceller;
 pub use eq::{EqBand, EqSettings, StereoEq, MAX_BANDS};
 pub use headphone::{
-    BassMode, Crossfeed, HeadphoneChain, HeadphoneParams, HeadsetProfile, LIMITER_LOOKAHEAD,
+    Limiter, BassMode, Crossfeed, HeadphoneChain, HeadphoneParams, HeadsetProfile, LIMITER_LOOKAHEAD,
 };
 pub use speaker::{EnrollmentInfo, MatchInfo, MatchSource, TargetVoiceGate, PROFILE_LEN as VOICE_PROFILE_LEN};
 pub use spectrum::{Spectrum, SPECTRUM_BANDS, SPECTRUM_LABELS};

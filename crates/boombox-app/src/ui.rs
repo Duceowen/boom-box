@@ -15,7 +15,7 @@ use eframe::egui::{
     Ui, Vec2,
 };
 use boombox_backend::{Session, Snapshot};
-use boombox_config::{Config, RouteTarget, SidetoneSource};
+use boombox_config::{Config, RouteTarget};
 use boombox_dsp::{response_db, FilterKind, MicType, VoiceMode, SAMPLE_RATE, SPECTRUM_BANDS, SPECTRUM_LABELS};
 use boombox_engine::DspParams;
 
@@ -136,17 +136,9 @@ impl BoomBoxApp {
                 park_device: self.config.windows_park_device.clone(),
                 mic_cable: self.config.windows_mic_cable.clone(),
                 make_default: self.config.windows_make_default,
-                monitor_mic: self.config.monitor_mic,
-                sidetone_volume: self.config.sidetone_volume,
-                sidetone_source: self.config.sidetone_source,
-                ambient_threshold_db: self.config.ambient_threshold_db,
-                ambient_range_db: self.config.ambient_range_db,
                 force_ignore_echo: self.config.force_ignore_echo,
                 playback_id: self.config.output_device.clone(),
                 comms_playback_id: voice_output_id(&self.snap.outputs, &self.config.output_device),
-                // Mix sidetone into the headphone bus. Opening A50 Voice separately
-                // failed and could steal the device Discord needs for PTT sounds.
-                sidetone_output: String::new(),
                 stream_device: if self.config.stream_mix { self.config.stream.windows_device.clone() } else { String::new() },
                 comms_capture_id: self.config.input_device.clone(),
                 saved_console: self.config.saved_console.clone(),
@@ -513,28 +505,6 @@ impl BoomBoxApp {
                     if ui.add(Slider::new(&mut vol, 0.0..=max).text("Volume")).changed() { self.config.mic.volume = vol; self.push(); }
                     let mut muted = self.config.mic.muted;
                     if ui.checkbox(&mut muted, "Muted").changed() { self.config.mic.muted = muted; self.push(); }
-                    let mut monitor = self.config.monitor_mic;
-                    if ui.checkbox(&mut monitor, self.t("mic.monitor")).on_hover_text(self.t("mic.monitor.hint")).changed() { self.config.monitor_mic = monitor; self.push(); }
-                    ui.horizontal(|ui| { ui.label(self.t("mic.sidetone")).on_hover_text(self.t("mic.sidetone.hint")); let mut side = self.config.sidetone_volume; if ui.add(Slider::new(&mut side, 0.0..=1.0)).on_hover_text(self.t("mic.sidetone.hint")).changed() { self.config.sidetone_volume = side; self.push(); } });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Sidetone source");
-                        let mut source = self.config.sidetone_source;
-                        if ui.selectable_value(&mut source, SidetoneSource::Raw, "Raw (diagnostic)").clicked() { self.config.sidetone_source = source; self.push(); }
-                        if ui.selectable_value(&mut source, SidetoneSource::Ambient, "Ambient (echo-cancelled)").clicked() { self.config.sidetone_source = source; self.push(); }
-                        if ui.selectable_value(&mut source, SidetoneSource::Cleaned, "Cleaned (Discord feed)").clicked() { self.config.sidetone_source = source; self.push(); }
-                    });
-                    if self.config.sidetone_source == SidetoneSource::Ambient {
-                        ui.horizontal(|ui| {
-                            ui.label("Bubble tightness");
-                            let mut threshold = self.config.ambient_threshold_db;
-                            if ui.add(Slider::new(&mut threshold, -70.0..=-10.0).text("dB")).on_hover_text("Higher rejects more of the room").changed() { self.config.ambient_threshold_db = threshold; self.push(); }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Far attenuation");
-                            let mut range = self.config.ambient_range_db;
-                            if ui.add(Slider::new(&mut range, -40.0..=0.0).text("dB")).changed() { self.config.ambient_range_db = range; self.push(); }
-                        });
-                    }
                 }
             });
             if ch_index.is_none() {
@@ -649,8 +619,6 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                         if ghost_toggle_button(ui, colors, "M", muted, colors.danger).clicked() { self.config.mic.muted = !muted; self.push(); }
                         ui.add_space(6.0);
                         if ghost_toggle_button(ui, colors, "EQ", self.eq.map(|e| e.channel.is_none()).unwrap_or(false), accent).clicked() { self.eq = Some(EqEdit { channel: None }); }
-                        ui.add_space(6.0);
-                        if ghost_toggle_button(ui, colors, "MON", self.config.monitor_mic, accent).on_hover_text(self.t("mic.monitor")).clicked() { self.config.monitor_mic = !self.config.monitor_mic; self.push(); }
                     });
                 });
                 ui.add_space(12.0);
@@ -898,9 +866,6 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
             diag_card(ui, colors, "Microphone", colors.mic, |ui| {
                 level_row(ui, colors, "Your mic", self.snap.mic_in_rms, self.snap.mic_in_peak, None, colors.mic, floor);
                 level_row(ui, colors, "Sent to calls", self.snap.mic_rms, self.snap.mic_peak, None, colors.ok, floor);
-                if self.config.monitor_mic {
-                    level_row(ui, colors, "Sidetone", self.snap.sidetone_rms, self.snap.sidetone_peak, None, colors.accent, floor);
-                }
                 let profile = &self.config.mic.voice_profile;
                 if self.config.mic.voice.mode == VoiceMode::MyVoice && !profile.is_empty() && !self.config.mic.voice_profile_invalid {
                     ui.add_space(2.0);
@@ -932,18 +897,7 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
                         }
                     });
                     ui.add_space(4.0);
-                    level_row(ui, colors, "Echo reference", self.snap.aec_ref_rms, self.snap.aec_ref_peak, None, colors.accent, floor);
-                    level_row(ui, colors, "Echo left over", self.snap.aec_residual_rms, self.snap.aec_residual_peak, None, colors.ok, floor);
-                    ui.label(RichText::new(format!(
-                        "Echo delay {:.1} ms, {}",
-                        self.snap.aec_lag as f32 / 48.0,
-                        if self.snap.aec_frozen { "paused" } else { "adapting" }
-                    )).size(11.0).color(colors.text_muted));
-                    ui.add_space(6.0);
                     spectrum_view(ui, "Mic spectrum", &self.snap.mic_spectrum, colors.mic, colors, floor);
-                    if self.config.monitor_mic {
-                        spectrum_view(ui, "Sidetone spectrum", &self.snap.sidetone_spectrum, colors.accent, colors, floor);
-                    }
                     ui.label(RichText::new("Bars show average level; the white tick is the recent peak (dBFS).").size(11.0).color(colors.text_muted));
                 });
         });

@@ -340,7 +340,7 @@ impl CrossfeedState {
 /// waveform. Each sample's needed gain is held for the look-ahead time, eased
 /// back up slowly, and averaged over the look-ahead, so the gain has fully
 /// arrived by the time the loud sample comes out of the delay.
-struct Limiter {
+pub struct Limiter {
     delay: Vec<[f32; 2]>,
     /// Needed gains over the last look-ahead, for the running minimum.
     needed: Vec<f32>,
@@ -353,7 +353,7 @@ struct Limiter {
 }
 
 impl Limiter {
-    fn new(sample_rate: f32) -> Self {
+    pub fn new(sample_rate: f32) -> Self {
         Self {
             delay: vec![[0.0; 2]; LIMITER_LOOKAHEAD],
             needed: vec![1.0; LIMITER_LOOKAHEAD],
@@ -365,7 +365,8 @@ impl Limiter {
         }
     }
 
-    fn process(&mut self, buffer: &mut [f32], ceiling: f32) {
+    /// In place, stereo pairs. Delays the audio by LIMITER_LOOKAHEAD.
+    pub fn process(&mut self, buffer: &mut [f32], ceiling: f32) {
         let n = LIMITER_LOOKAHEAD;
         for frame in buffer.chunks_exact_mut(2) {
             let peak = frame[0].abs().max(frame[1].abs());

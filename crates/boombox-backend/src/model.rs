@@ -1,7 +1,6 @@
 // Copyright (C) 2026 BoomBox contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use boombox_config::SidetoneSource;
 use boombox_engine::LiveApp;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,17 +22,7 @@ pub struct Snapshot {
     /// Microphone level before the voice model, for the input meter.
     pub mic_in_peak: f32,
     pub mic_in_rms: f32,
-    /// Level of the signal currently feeding the headset sidetone.
-    pub sidetone_peak: f32,
-    pub sidetone_rms: f32,
-    pub aec_ref_peak: f32,
-    pub aec_ref_rms: f32,
-    pub aec_residual_peak: f32,
-    pub aec_residual_rms: f32,
-    pub aec_lag: u32,
-    pub aec_frozen: bool,
     pub mic_spectrum: [f32; 10],
-    pub sidetone_spectrum: [f32; 10],
     pub headphone_peak: f32,
     pub status: String,
     pub target_status: String,
@@ -75,16 +64,7 @@ impl Default for Snapshot {
             mic_rms: 0.0,
             mic_in_peak: 0.0,
             mic_in_rms: 0.0,
-            sidetone_peak: 0.0,
-            sidetone_rms: 0.0,
-            aec_ref_peak: 0.0,
-            aec_ref_rms: 0.0,
-            aec_residual_peak: 0.0,
-            aec_residual_rms: 0.0,
-            aec_lag: 0,
-            aec_frozen: false,
             mic_spectrum: [0.0; 10],
-            sidetone_spectrum: [0.0; 10],
             headphone_peak: 0.0,
             status: String::new(),
             target_status: String::new(),
@@ -115,17 +95,6 @@ pub struct HostOptions {
     pub park_device: String,
     pub mic_cable: String,
     pub make_default: bool,
-    /// Play the cleaned microphone into the headphones. Off, because that is an echo.
-    pub monitor_mic: bool,
-    pub sidetone_volume: f32,
-    /// Raw is diagnostic, Ambient cancels headset echo, Cleaned monitors the
-    /// processed microphone feed that other apps hear.
-    pub sidetone_source: SidetoneSource,
-    pub ambient_threshold_db: f32,
-    pub ambient_range_db: f32,
-    /// Device the sidetone plays into. Empty, or the same as the playback device,
-    /// mixes the sidetone into the headphones instead.
-    pub sidetone_output: String,
     /// Windows: the playback device the stream mix is played into. Empty: none.
     pub stream_device: String,
     pub force_ignore_echo: bool,
@@ -155,12 +124,6 @@ impl Default for HostOptions {
             park_device: String::new(),
             mic_cable: String::new(),
             make_default: false,
-            monitor_mic: false,
-            sidetone_volume: 0.0,
-            sidetone_source: SidetoneSource::Raw,
-            ambient_threshold_db: -42.0,
-            ambient_range_db: -18.0,
-            sidetone_output: String::new(),
             stream_device: String::new(),
             force_ignore_echo: false,
             playback_id: String::new(),

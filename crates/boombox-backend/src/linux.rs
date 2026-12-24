@@ -174,16 +174,7 @@ impl Session {
             headphone_peak: load_f32(self.shared.headphone_peak.load(Ordering::Relaxed)),
             mic_in_peak: 0.0,
             mic_in_rms: 0.0,
-            sidetone_rms: 0.0,
-            aec_ref_peak: 0.0,
-            aec_ref_rms: 0.0,
-            aec_residual_peak: 0.0,
-            aec_residual_rms: 0.0,
-            aec_lag: 0,
-            aec_frozen: false,
             mic_spectrum: [0.0; 10],
-            sidetone_spectrum: [0.0; 10],
-            sidetone_peak: 0.0,
             status: self
                 .shared
                 .status

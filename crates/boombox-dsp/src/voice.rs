@@ -274,6 +274,9 @@ pub struct VoiceCleaner {
     ready: VecDeque<f32>,
     frame_in: [f32; FRAME],
     frame_out: [f32; FRAME],
+    /// The light model answers one frame late, so the untouched part mixed
+    /// back in below full strength has to be that late too.
+    light_dry: [f32; FRAME],
     shifter: Option<Stretch>,
     pitch_mix: f32,
     pitch_in: Vec<f32>,
@@ -295,6 +298,7 @@ impl VoiceCleaner {
             ready,
             frame_in: [0.0; FRAME],
             frame_out: [0.0; FRAME],
+            light_dry: [0.0; FRAME],
             shifter: None,
             pitch_mix: 1.0,
             pitch_in: Vec::new(),
@@ -310,6 +314,7 @@ impl VoiceCleaner {
             self.pending.clear();
             self.ready.clear();
             self.ready.extend(std::iter::repeat(0.0).take(FRAME));
+            self.light_dry = [0.0; FRAME];
             if engine != Engine::Light {
                 self.light = None;
             }
@@ -409,9 +414,12 @@ impl VoiceCleaner {
         let wet = self.strength;
         let dry = 1.0 - wet;
         for i in 0..FRAME {
-            let sample = (cleaned[i] / 32767.0) * wet + self.frame_in[i] * dry;
+            // Mixing in this frame instead put a second copy of the voice 10 ms
+            // ahead of the first: the hollow sound of talking in a tunnel.
+            let sample = (cleaned[i] / 32767.0) * wet + self.light_dry[i] * dry;
             self.frame_out[i] = if sample.is_finite() { sample } else { 0.0 };
         }
+        self.light_dry = self.frame_in;
     }
 
     fn run_strong(&mut self) {
@@ -573,6 +581,43 @@ mod tests {
             elapsed.as_millis() < 1_000,
             "light mode took {elapsed:?} for 1 second of audio"
         );
+    }
+
+    #[test]
+    fn partial_strength_does_not_add_a_second_copy_of_the_voice() {
+        // The model's output is one frame late. Whatever is mixed back in must
+        // line up with it, or every word arrives twice, 10 ms apart.
+        let input: Vec<f32> = (0..96_000)
+            .map(|i| {
+                let t = i as f32 / SAMPLE_RATE;
+                let pitch = std::f32::consts::TAU * (150.0 * t + 6.0 * (3.0 * t).sin());
+                (1..12).map(|h| (pitch * h as f32).sin() / h as f32).sum::<f32>() * 0.1
+            })
+            .collect();
+        let run = |strength: f32| {
+            let mut cleaner = VoiceCleaner::new();
+            cleaner.set(&VoiceParams { denoise: true, strength, ..VoiceParams::default() });
+            let mut out = vec![0.0; input.len()];
+            for (src, dst) in input.chunks(480).zip(out.chunks_mut(480)) {
+                cleaner.process(src, dst);
+            }
+            out
+        };
+        let mut model = DenoiseState::new();
+        let mut full = vec![0.0; FRAME];
+        for block in input.chunks_exact(FRAME) {
+            let scaled: Vec<f32> = block.iter().map(|s| s * 32767.0).collect();
+            let mut out = [0.0; FRAME];
+            model.process_frame(&mut out, &scaled);
+            full.extend(out.iter().map(|s| s / 32767.0));
+        }
+        let part = run(0.8);
+        let delay = FRAME * 2;
+        for i in 48_000..90_000 {
+            let (a, b) = (full[i], input[i - delay]);
+            let (low, high) = (a.min(b), a.max(b));
+            assert!((low - 1.0e-4..=high + 1.0e-4).contains(&part[i]), "sample {i}: {} not in {low}..{high}", part[i]);
+        }
     }
 
     #[test]
