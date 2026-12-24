@@ -147,6 +147,7 @@
   "stream.on": "Modo streamer: crear una mezcla aparte para transmitir",
   "stream.balance": "Aplicar el balance también a esa mezcla",
   "route.unassigned": "Enviar las apps nuevas a Juego",
+  "route.sort": "Ordenar las apps nuevas: juegos a Juego, el resto a Aux",
   "login": "Abrir al iniciar sesión",
   "theme": "Tema",
   "language": "Idioma",

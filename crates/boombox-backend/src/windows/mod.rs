@@ -34,7 +34,8 @@ use wasapi::{
 
 use crate::model::{load_f32, store_f32};
 use crate::winplan::{
-    cable_capture_for, capture_plan, capture_roots, looks_like_user_cable, park_members, process_tree_members, push_pending, same_adapter,
+    auto_assign, follow_started_games, move_found_games, format_auto, parse_auto,
+    cable_capture_for, capture_plan, capture_roots, looks_like_user_cable, park_members, process_tree_members, push_pending, release_quiet_launchers, same_adapter, stays_captured,
     CaptureCandidate, ClockBuffer, APP_CUSHION_FRAMES, APP_CUSHION_MAX_FRAMES, APP_CUSHION_MIN_FRAMES,
 };
 use crate::{AudioDevice, Snapshot};
@@ -42,6 +43,9 @@ use crate::{AudioDevice, Snapshot};
 struct Shared {
     dsp: Mutex<DspParams>,
     pins: Mutex<Vec<Pin>>,
+    /// Channels Boom-Box picked itself. The person's pins win.
+    auto_pins: Mutex<Vec<Pin>>,
+    known_games: Mutex<Vec<String>>,
     route_unassigned: AtomicBool,
     silence_apps: AtomicBool,
     make_default: AtomicBool,
@@ -116,6 +120,8 @@ impl Session {
         let shared = Arc::new(Shared {
             dsp: Mutex::new(DspParams::from_config(config)),
             pins: Mutex::new(config.pins.clone()),
+            auto_pins: Mutex::new(std::fs::read_to_string(auto_path()).map(|text| parse_auto(&text)).unwrap_or_default()),
+            known_games: Mutex::new(config.known_games.clone()),
             route_unassigned: AtomicBool::new(config.route_unassigned_to_game),
             silence_apps: AtomicBool::new(config.silence_apps),
             make_default: AtomicBool::new(config.windows_make_default),
@@ -263,6 +269,11 @@ impl Session {
             saved_comms_playback: lock_string(&self.shared.saved_comms_playback),
             saved_comms_capture: lock_string(&self.shared.saved_comms_capture),
             saved_capture: lock_string(&self.shared.saved_capture),
+            auto_pins: if self.shared.route_unassigned.load(Ordering::Relaxed) {
+                self.shared.auto_pins.lock().map(|g| g.clone()).unwrap_or_default()
+            } else {
+                Vec::new()
+            },
             virtual_status: if self.shared.virtual_devices.load(Ordering::Relaxed) {
                 lock_string(&self.shared.virtual_status)
             } else {
@@ -338,6 +349,11 @@ impl Session {
     }
 
     pub fn set_host_options(&self, options: &crate::HostOptions) {
+        if let Ok(mut slot) = self.shared.known_games.lock() {
+            if *slot != options.known_games {
+                slot.clone_from(&options.known_games);
+            }
+        }
         self.shared
             .silence_apps
             .store(options.silence_apps, Ordering::Relaxed);
@@ -433,6 +449,34 @@ static RESTORE_PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 fn restore_path() -> std::path::PathBuf {
     boombox_config::state_dir().join("restore.txt")
+}
+
+/// Programs Boom-Box put on a channel by itself, kept between runs.
+fn auto_path() -> std::path::PathBuf {
+    boombox_config::state_dir().join("auto-channels.txt")
+}
+
+/// Gives every program heard for the first time a channel. Returns the list.
+fn update_auto_pins(shared: &Shared, pins: &[Pin], sessions: &[SessionHit]) -> Vec<Pin> {
+    let Ok(mut auto) = shared.auto_pins.lock() else {
+        return Vec::new();
+    };
+    let known_games = shared.known_games.lock().map(|g| g.clone()).unwrap_or_default();
+    // The scan of installed games finishes after the first programs are heard.
+    let mut changed = move_found_games(&mut auto, &known_games);
+    for hit in sessions {
+        if auto_assign(&mut auto, pins, &hit.match_key, &hit.label, &hit.binary, &known_games) {
+            let channel = auto.last().and_then(|pin| pin.target.index()).unwrap_or(0);
+            log::info!("put {} on channel {channel} automatically", hit.label);
+            changed = true;
+        }
+    }
+    if changed {
+        if let Err(err) = std::fs::write(auto_path(), format_auto(&auto)) {
+            log::warn!("could not save the automatic channels: {err}");
+        }
+    }
+    auto.clone()
 }
 
 fn persist_restore_pids() {
@@ -1772,11 +1816,14 @@ fn scan_captures(
     seen_sessions: &mut HashSet<String>,
     known: &mut HashMap<u32, CaptureSpec>,
 ) -> CaptureScan {
-    let pins = shared.pins.lock().map(|g| g.clone()).unwrap_or_default();
+    let mut pins = shared.pins.lock().map(|g| g.clone()).unwrap_or_default();
     let route = shared.route_unassigned.load(Ordering::Relaxed);
     let sessions = list_sessions();
+    let auto = if route { update_auto_pins(shared, &pins, &sessions) } else { Vec::new() };
+    // First match wins, so the person's own pins stay in front.
+    pins.extend(auto.iter().cloned());
     let playing = apps_from_sessions(&sessions);
-    let (running, parents) = process_snapshot();
+    let (running, parents) = process_snapshot(&pins);
     let mut candidates = Vec::new();
     for hit in &sessions {
         candidates.push(CaptureCandidate {
@@ -1792,7 +1839,9 @@ fn scan_captures(
             playing: false,
         });
     }
-    let chosen = capture_plan(&candidates, &pins, route);
+    let mut chosen = capture_plan(&candidates, &pins, route);
+    follow_started_games(&mut chosen, &candidates, &parents, &auto);
+    release_quiet_launchers(&mut chosen, &candidates, &parents, &pins, route);
     let roots: HashSet<u32> = capture_roots(&chosen, &parents)
         .into_iter()
         .map(|(pid, _)| pid)
@@ -2368,17 +2417,19 @@ fn apps_from_sessions(hits: &[SessionHit]) -> Vec<LiveApp> {
     apps
 }
 
-fn process_snapshot() -> (Vec<(u32, u32, String, String)>, HashMap<u32, u32>) {
+/// The running programs that are captured even while quiet, and every
+/// process's parent.
+fn process_snapshot(pins: &[Pin]) -> (Vec<(u32, u32, String, String)>, HashMap<u32, u32>) {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
     };
-    let mut chat = Vec::new();
+    let mut held = Vec::new();
     let mut parents = HashMap::new();
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return (chat, parents);
+            return (held, parents);
         };
         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
@@ -2395,10 +2446,10 @@ fn process_snapshot() -> (Vec<(u32, u32, String, String)>, HashMap<u32, u32>) {
                 if pid != 0 {
                     parents.insert(pid, entry.th32ParentProcessID);
                     if pid != std::process::id()
-                        && boombox_engine::is_chat_app(&key)
+                        && stays_captured(&key, pins)
                         && !boombox_engine::is_audio_engine(&key)
                     {
-                        chat.push((pid, entry.th32ParentProcessID, key, file_name(&name)));
+                        held.push((pid, entry.th32ParentProcessID, key, file_name(&name)));
                     }
                 }
                 if Process32NextW(snap, &mut entry).is_err() {
@@ -2408,7 +2459,7 @@ fn process_snapshot() -> (Vec<(u32, u32, String, String)>, HashMap<u32, u32>) {
         }
         let _ = CloseHandle(snap);
     }
-    (chat, parents)
+    (held, parents)
 }
 
 fn capture_mic(

@@ -137,6 +137,7 @@ impl BoomBoxApp {
                 mic_cable: self.config.windows_mic_cable.clone(),
                 make_default: self.config.windows_make_default,
                 force_ignore_echo: self.config.force_ignore_echo,
+                known_games: self.config.known_games.clone(),
                 playback_id: self.config.output_device.clone(),
                 comms_playback_id: voice_output_id(&self.snap.outputs, &self.config.output_device),
                 stream_device: if self.config.stream_mix { self.config.stream.windows_device.clone() } else { String::new() },
@@ -1132,17 +1133,24 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
         });
     }
 
+    /// The person's pins, then the channels Boom-Box picked. First match wins.
+    fn routing_pins(&self) -> Vec<boombox_config::Pin> {
+        self.config.pins.iter().chain(&self.snap.auto_pins).cloned().collect()
+    }
+
     fn apps_on(&self, index: usize) -> Vec<boombox_engine::LiveApp> {
-        dedupe_apps(self.snap.apps.iter().filter(|app| boombox_engine::assigned_channel(&app.match_key, &self.config.pins, self.config.route_unassigned_to_game) == Some(index)).cloned().collect())
+        let pins = self.routing_pins();
+        dedupe_apps(self.snap.apps.iter().filter(|app| boombox_engine::assigned_channel(&app.match_key, &pins, self.config.route_unassigned_to_game) == Some(index)).cloned().collect())
     }
 
     fn apps_tray(&mut self, ui: &mut Ui, colors: &Colors) {
+        let pins = self.routing_pins();
         Frame::new().fill(colors.bg_elevated).corner_radius(CornerRadius::same(10)).inner_margin(10.0).show(ui, |ui| {
             ui.label(RichText::new(self.t("apps.tray")).strong());
             if self.snap.apps.is_empty() { ui.label(RichText::new(self.t("apps.empty")).color(colors.text_muted)); return; }
             ui.horizontal_wrapped(|ui| {
                 for app in dedupe_apps(self.snap.apps.clone()) {
-                    let channel = boombox_engine::assigned_channel(&app.match_key, &self.config.pins, self.config.route_unassigned_to_game);
+                    let channel = boombox_engine::assigned_channel(&app.match_key, &pins, self.config.route_unassigned_to_game);
                     let color = channel.map(|i| colors.channel(i)).unwrap_or(colors.text_muted);
                     let key = app.match_key.clone(); let label = app.label.clone();
                     // A fixed width: a tile that takes "the rest of the row"
@@ -1157,7 +1165,8 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
     }
 
     fn unrouted_apps(&mut self, ui: &mut Ui, colors: &Colors) {
-        let apps = dedupe_apps(self.snap.apps.iter().filter(|app| boombox_engine::assigned_channel(&app.match_key, &self.config.pins, self.config.route_unassigned_to_game).is_none()).cloned().collect());
+        let pins = self.routing_pins();
+        let apps = dedupe_apps(self.snap.apps.iter().filter(|app| boombox_engine::assigned_channel(&app.match_key, &pins, self.config.route_unassigned_to_game).is_none()).cloned().collect());
         if apps.is_empty() { return; }
         ui.add_space(8.0); ui.label(RichText::new(self.t("apps.aside")).size(13.0).color(colors.text_muted));
         for app in apps { ui.horizontal(|ui| { ui.label(&app.label); let key = app.match_key.clone(); let label = app.label.clone(); let response = ui.dnd_drag_source(egui::Id::new(("aside", &key)), key.clone(), |ui| { ui.label(self.t("apps.drag")); }).response; response.context_menu(|ui| { for target in targets() { if ui.button(self.target_label(target)).clicked() { self.move_app(&key, &label, target); ui.close(); } } }); }); }
@@ -1304,7 +1313,7 @@ fn strip_frame(ui: &mut Ui, colors: &Colors, width: f32, add: impl FnOnce(&mut U
             ui.horizontal(|ui| { ui.label(self.t("output")); self.device_combo(ui, true); });
             ui.label(RichText::new(self.t("sink.hint")).size(13.0).color(colors.text_muted));
             self.sink_combo(ui, "silent-sink");
-            let mut route = self.config.route_unassigned_to_game; if ui.checkbox(&mut route, self.t("route.unassigned")).changed() { self.config.route_unassigned_to_game = route; self.push(); }
+            let mut route = self.config.route_unassigned_to_game; if ui.checkbox(&mut route, self.t(if cfg!(windows) { "route.sort" } else { "route.unassigned" })).changed() { self.config.route_unassigned_to_game = route; self.push(); }
             let mut allow_over = self.config.allow_volume_over_100; if ui.checkbox(&mut allow_over, self.t("volume.over100")).changed() { self.config.allow_volume_over_100 = allow_over; if !allow_over { self.config.master_volume = self.config.master_volume.min(1.0); self.config.mic.volume = self.config.mic.volume.min(1.0); for c in &mut self.config.channels { c.volume = c.volume.min(1.0); } } self.push(); }
             let mut login = self.config.start_on_login; if ui.checkbox(&mut login, self.t("login")).changed() { match boombox_backend::set_start_on_login(login) { Ok(()) => { self.config.start_on_login = login; self.push(); } Err(err) => self.error = Some(err), } }
             let mut minimize = self.config.minimize_on_close; if ui.checkbox(&mut minimize, self.t("settings.close_to_tray")).changed() { self.config.minimize_on_close = minimize; self.push(); }

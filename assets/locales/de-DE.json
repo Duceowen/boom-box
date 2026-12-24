@@ -147,6 +147,7 @@
   "stream.on": "Streamer-Modus: einen eigenen Mix zum Streamen erstellen",
   "stream.balance": "Balance auch auf diesen Mix anwenden",
   "route.unassigned": "Neue Apps auf Spiel legen",
+  "route.sort": "Neue Apps einsortieren: Spiele auf Spiel, alles andere auf Aux",
   "login": "Beim Anmelden öffnen",
   "theme": "Thema",
   "language": "Sprache",

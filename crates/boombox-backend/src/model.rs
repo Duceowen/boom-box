@@ -1,6 +1,7 @@
 // Copyright (C) 2026 BoomBox contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use boombox_config::Pin;
 use boombox_engine::LiveApp;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +41,8 @@ pub struct Snapshot {
     pub enroll_elapsed_ms: u32,
     pub enroll_peak: f32,
     pub warning: Option<String>,
+    /// Channels Boom-Box gave programs nobody assigned (Windows).
+    pub auto_pins: Vec<Pin>,
     /// Boom-Box's own devices: empty when off, else how they are doing.
     pub virtual_status: String,
     /// Devices Windows was using before BoomBox changed the defaults. Empty until
@@ -78,6 +81,7 @@ impl Default for Snapshot {
             enroll_elapsed_ms: 0,
             enroll_peak: 0.0,
             warning: None,
+            auto_pins: Vec::new(),
             virtual_status: String::new(),
             saved_console: String::new(),
             saved_multimedia: String::new(),
@@ -111,6 +115,8 @@ pub struct HostOptions {
     pub saved_capture: String,
     /// Per-channel playback device. Empty means the headphones.
     pub channel_outputs: [String; 4],
+    /// Names found by the scan of installed games, for sorting new programs.
+    pub known_games: Vec<String>,
     /// Run Boom-Box's own devices (needs usbip-win2).
     pub virtual_devices: bool,
     /// 3D headphone surround for 7.1 played into Boom-Box Game.
@@ -135,6 +141,7 @@ impl Default for HostOptions {
             saved_comms_capture: String::new(),
             saved_capture: String::new(),
             channel_outputs: std::array::from_fn(|_| String::new()),
+            known_games: Vec::new(),
             virtual_devices: false,
             game_surround: true,
         }

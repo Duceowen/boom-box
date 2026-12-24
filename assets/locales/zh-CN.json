@@ -147,6 +147,7 @@
   "stream.on": "主播模式：为直播单独做一个混音",
   "stream.balance": "这条混音也使用平衡",
   "route.unassigned": "新程序送到「游戏」",
+  "route.sort": "自动归类新程序：游戏送到「游戏」，其他送到「辅助」",
   "login": "登录时打开",
   "theme": "主题",
   "language": "语言",

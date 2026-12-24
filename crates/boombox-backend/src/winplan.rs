@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use boombox_config::Pin;
+use boombox_config::{Pin, RouteTarget};
 use rtrb::{Consumer, Producer};
 
 /// Render-endpoint interface id Windows uses when a per-app default is stored.
@@ -36,9 +36,8 @@ pub fn channel_for(match_key: &str, pins: &[Pin], route_unassigned: bool) -> Opt
 
 /// A process the Windows mixer might capture.
 ///
-/// `playing` means a render session was seen. Call apps are captured even
-/// when they are only running, so a push-to-talk blip does not have to wait
-/// for the next session poll and a loopback client that is still starting.
+/// `playing` means a render session was seen. Programs that [`stays_captured`]
+/// are captured even when they are only running.
 #[derive(Clone, Debug)]
 pub struct CaptureCandidate {
     pub pid: u32,
@@ -512,6 +511,154 @@ impl ClockBuffer {
     }
 }
 
+/// True for programs captured for as long as they run, playing or not: call
+/// apps, and anything the person put on a channel. Windows drops a quiet
+/// program's session after a few minutes. Waiting for the next one means a
+/// session poll plus a loopback client that is still starting, and a
+/// half-second alert is over by then.
+pub fn stays_captured(match_key: &str, pins: &[Pin]) -> bool {
+    boombox_engine::is_chat_app(match_key)
+        || pins
+            .iter()
+            .any(|pin| pin.match_key.eq_ignore_ascii_case(match_key) && pin.target.index().is_some())
+}
+
+/// Script and shell hosts. One name stands for many unrelated programs, so
+/// none of them is remembered.
+const HOSTS: &[&str] = &[
+    "python", "pythonw", "py", "java", "javaw", "node", "powershell", "pwsh", "cmd", "conhost", "wscript",
+    "cscript", "rundll32", "mshta", "msiexec", "setup", "installer",
+];
+
+/// Automatic channels kept. The oldest is dropped past this.
+const AUTO_LIMIT: usize = 100;
+
+/// True when a program looks like a game: it sits in a game library, or the
+/// scan of installed games found its name. A path Windows will not show
+/// belongs to a protected process, which is nearly always a game.
+pub fn looks_like_game(binary: &str, match_key: &str, known_games: &[String]) -> bool {
+    if binary.trim().is_empty() {
+        return true;
+    }
+    let path = binary.replace('/', "\\").to_ascii_lowercase();
+    if path.contains("\\wallpaper_engine\\") {
+        return false;
+    }
+    let folders: Vec<&str> = path.split('\\').rev().skip(1).collect();
+    let in_library = path.contains("\\steamapps\\common\\")
+        || folders.iter().any(|folder| {
+            matches!(
+                *folder,
+                "games" | "xboxgames" | "modifiablewindowsapps" | "epic games" | "gog games" | "riot games" | "ea games"
+            )
+        });
+    // The launchers live beside the games they start.
+    let launcher = folders.iter().any(|folder| matches!(*folder, "launcher" | "riot client"));
+    (in_library && !launcher) || is_known_game(match_key, known_games)
+}
+
+/// Puts a program that made a sound on a channel until the person assigns it:
+/// players and OBS where they always go, games on Game, the rest on Aux.
+/// Returns true when it was new.
+pub fn auto_assign(auto: &mut Vec<Pin>, pins: &[Pin], match_key: &str, label: &str, binary: &str, known_games: &[String]) -> bool {
+    let key = match_key.trim().to_ascii_lowercase();
+    let stem = key.strip_suffix(".exe").unwrap_or(&key);
+    let known = |list: &[Pin]| list.iter().any(|pin| pin.match_key.eq_ignore_ascii_case(&key));
+    if key.is_empty()
+        || known(pins)
+        || known(auto)
+        || HOSTS.contains(&stem)
+        || boombox_engine::is_chat_app(&key)
+        // Background tools stay off every channel until someone pins them.
+        || channel_for(&key, &[], true).is_none()
+    {
+        return false;
+    }
+    let target = match channel_for(&key, &[], false).and_then(RouteTarget::from_index) {
+        Some(home) => home,
+        None if looks_like_game(binary, &key, known_games) => RouteTarget::Game,
+        None => RouteTarget::Aux,
+    };
+    if auto.len() >= AUTO_LIMIT {
+        auto.remove(0);
+    }
+    auto.push(auto_pin(key, label.to_string(), target));
+    true
+}
+
+/// Moves programs from Aux to Game once the scan of installed games knows
+/// them. Only automatic choices are in `auto`. Returns true when one moved.
+pub fn move_found_games(auto: &mut [Pin], known_games: &[String]) -> bool {
+    let mut moved = false;
+    for pin in auto.iter_mut().filter(|pin| pin.target == RouteTarget::Aux) {
+        // Programs with a home of their own (OBS) stay there.
+        if channel_for(&pin.match_key, &[], false).is_none() && is_known_game(&pin.match_key, known_games) {
+            pin.target = RouteTarget::Game;
+            moved = true;
+        }
+    }
+    moved
+}
+
+fn is_known_game(match_key: &str, known_games: &[String]) -> bool {
+    let stem = match_key.strip_suffix(".exe").unwrap_or(match_key);
+    known_games.iter().any(|game| game.eq_ignore_ascii_case(stem))
+}
+
+fn auto_pin(match_key: String, label: String, target: RouteTarget) -> Pin {
+    Pin { match_key, label, target, leave_device: false, mic_cleaner: "app".into() }
+}
+
+/// One line per program: name, channel number, label.
+pub fn format_auto(auto: &[Pin]) -> String {
+    auto.iter()
+        .filter_map(|pin| {
+            let label = pin.label.replace(['\t', '\r', '\n'], " ");
+            Some(format!("{}\t{}\t{label}\n", pin.match_key, pin.target.index()?))
+        })
+        .collect()
+}
+
+/// Lines that make no sense are skipped.
+pub fn parse_auto(text: &str) -> Vec<Pin> {
+    let mut auto: Vec<Pin> = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let key = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
+        let target = parts.next().and_then(|n| n.trim().parse().ok()).and_then(RouteTarget::from_index);
+        let Some(target) = target else { continue };
+        if key.is_empty() || auto.len() >= AUTO_LIMIT || auto.iter().any(|pin| pin.match_key == key) {
+            continue;
+        }
+        let label = parts.next().map(str::trim).filter(|label| !label.is_empty()).unwrap_or(&key).to_string();
+        auto.push(auto_pin(key, label, target));
+    }
+    auto
+}
+
+/// A capture takes in everything a program started. When a launcher that was
+/// put on Aux automatically has started a game, the pair goes to Game.
+pub fn follow_started_games(
+    chosen: &mut [(u32, usize)],
+    candidates: &[CaptureCandidate],
+    parents: &HashMap<u32, u32>,
+    auto: &[Pin],
+) {
+    let games: HashSet<u32> = chosen.iter().filter(|(_, channel)| *channel == 0).map(|(pid, _)| *pid).collect();
+    if games.is_empty() {
+        return;
+    }
+    for (pid, channel) in chosen.iter_mut().filter(|(_, channel)| *channel == 3) {
+        let automatic = candidates
+            .iter()
+            .find(|candidate| candidate.pid == *pid)
+            .is_some_and(|candidate| auto.iter().any(|pin| pin.match_key.eq_ignore_ascii_case(&candidate.match_key)));
+        if automatic && process_tree_members(*pid, parents).iter().any(|member| games.contains(member)) {
+            *channel = 0;
+        }
+    }
+}
+
 /// Pids to manage, in candidate order, one entry per pid.
 pub fn capture_plan(
     candidates: &[CaptureCandidate],
@@ -524,7 +671,7 @@ pub fn capture_plan(
         let Some(channel) = channel_for(&candidate.match_key, pins, route_unassigned) else {
             continue;
         };
-        if !(candidate.playing || boombox_engine::is_chat_app(&candidate.match_key)) {
+        if !(candidate.playing || stays_captured(&candidate.match_key, pins)) {
             continue;
         }
         if seen.insert(candidate.pid) {
@@ -532,6 +679,36 @@ pub fn capture_plan(
         }
     }
     chosen
+}
+
+/// Drops quiet programs that started a program belonging somewhere else.
+///
+/// A capture takes in the whole process tree, so holding on to a quiet
+/// launcher would also take the game it started, on the launcher's channel.
+/// Call apps are kept: they were always captured while quiet.
+pub fn release_quiet_launchers(
+    chosen: &mut Vec<(u32, usize)>,
+    candidates: &[CaptureCandidate],
+    parents: &HashMap<u32, u32>,
+    pins: &[Pin],
+    route_unassigned: bool,
+) {
+    let kept: HashSet<u32> = candidates
+        .iter()
+        .filter(|candidate| candidate.playing || boombox_engine::is_chat_app(&candidate.match_key))
+        .map(|candidate| candidate.pid)
+        .collect();
+    chosen.retain(|(pid, channel)| {
+        if kept.contains(pid) {
+            return true;
+        }
+        let tree: HashSet<u32> = process_tree_members(*pid, parents).into_iter().collect();
+        !candidates.iter().any(|candidate| {
+            candidate.pid != *pid
+                && tree.contains(&candidate.pid)
+                && channel_for(&candidate.match_key, pins, route_unassigned) != Some(*channel)
+        })
+    });
 }
 
 pub fn capture_roots(chosen: &[(u32, usize)], parents: &HashMap<u32, u32>) -> Vec<(u32, usize)> {
@@ -840,6 +1017,126 @@ mod tests {
         ];
         let plan = capture_plan(&candidates, &[], true);
         assert_eq!(plan, vec![(5, 1), (9, 0)]);
+    }
+
+    fn candidate(pid: u32, key: &str, playing: bool) -> CaptureCandidate {
+        CaptureCandidate { pid, match_key: key.into(), playing }
+    }
+
+    #[test]
+    fn an_assigned_program_is_captured_while_it_is_quiet() {
+        let candidates = [
+            candidate(5, "alerts.exe", false),
+            candidate(6, "direct.exe", false),
+            candidate(7, "other.exe", false),
+        ];
+        let pins = vec![pin("Alerts.exe", RouteTarget::Media), pin("direct.exe", RouteTarget::Direct)];
+        assert_eq!(capture_plan(&candidates, &pins, true), vec![(5, 2)]);
+        assert_eq!(capture_plan(&candidates, &[], true), vec![]);
+    }
+
+    fn released(candidates: &[CaptureCandidate], pins: &[Pin]) -> Vec<(u32, usize)> {
+        // launcher 10 -> game 11
+        let parents = HashMap::from([(10, 1), (11, 10)]);
+        let mut chosen = capture_plan(candidates, pins, true);
+        release_quiet_launchers(&mut chosen, candidates, &parents, pins, true);
+        chosen
+    }
+
+    #[test]
+    fn a_quiet_launcher_does_not_take_its_game_to_its_own_channel() {
+        let aux = pin("launcher.exe", RouteTarget::Aux);
+        let quiet = candidate(10, "launcher.exe", false);
+        let game = candidate(11, "game.exe", true);
+        assert_eq!(released(&[quiet.clone()], &[aux.clone()]), vec![(10, 3)]);
+        assert_eq!(released(&[game.clone(), quiet.clone()], &[aux.clone()]), vec![(11, 0)]);
+        // A game sent straight to the headphones is not taken either.
+        let direct = pin("game.exe", RouteTarget::Direct);
+        assert_eq!(released(&[game.clone(), quiet.clone()], &[aux.clone(), direct]), vec![]);
+        // On the same channel there is nothing to protect.
+        let same = pin("launcher.exe", RouteTarget::Game);
+        assert_eq!(released(&[game.clone(), quiet], &[same]), vec![(11, 0), (10, 0)]);
+        // A launcher that is playing is captured as before.
+        let loud = candidate(10, "launcher.exe", true);
+        assert_eq!(released(&[game, loud], &[aux]), vec![(11, 0), (10, 3)]);
+    }
+
+    #[test]
+    fn games_are_told_from_other_programs() {
+        let known = vec!["elitedangerous64".to_string()];
+        let game = |path: &str, key: &str| looks_like_game(path, key, &known);
+        assert!(game(r"D:\SteamLibrary\steamapps\common\Thing\Binaries\Win64\thing.exe", "thing.exe"));
+        assert!(game(r"C:\Program Files\Epic Games\Thing\thing.exe", "thing.exe"));
+        assert!(game(r"E:\Games\Old\old.exe", "old.exe"));
+        assert!(game(r"C:\Elsewhere\EliteDangerous64.exe", "elitedangerous64.exe"));
+        assert!(game("", "protected.exe"));
+        assert!(!game(r"C:\Program Files (x86)\EDMarketConnector\EDMarketConnector.exe", "edmarketconnector.exe"));
+        assert!(!game(r"C:\Program Files (x86)\Epic Games\Launcher\Portal\EpicGamesLauncher.exe", "epicgameslauncher.exe"));
+        assert!(!game(r"D:\SteamLibrary\steamapps\common\wallpaper_engine\bin\ui32.exe", "ui32.exe"));
+        // A program merely named like a library folder is not in one.
+        assert!(!game(r"C:\Tools\games", "games"));
+    }
+
+    #[test]
+    fn a_new_program_is_put_on_a_channel_once() {
+        let mut auto = Vec::new();
+        let pins = vec![pin("mine.exe", RouteTarget::Chat)];
+        let mut add = |key: &str, path: &str| auto_assign(&mut auto, &pins, key, key, path, &[]);
+        assert!(add("EDMarketConnector.exe", r"C:\Apps\EDMarketConnector.exe"));
+        assert!(!add("edmarketconnector.exe", r"C:\Apps\EDMarketConnector.exe"));
+        assert!(add("thing.exe", r"E:\Games\thing.exe"));
+        assert!(add("vlc.exe", r"C:\Apps\vlc.exe"));
+        // Already assigned, a call app, a background tool, a script host.
+        for key in ["mine.exe", "discord.exe", "steam.exe", "python.exe"] {
+            assert!(!add(key, r"C:\Apps\x.exe"), "{key}");
+        }
+        let channels: Vec<_> = auto.iter().map(|pin| (pin.match_key.as_str(), pin.target.index().unwrap())).collect();
+        assert_eq!(channels, vec![("edmarketconnector.exe", 3), ("thing.exe", 0), ("vlc.exe", 2)]);
+        // It is captured while quiet from then on.
+        assert_eq!(capture_plan(&[candidate(5, "edmarketconnector.exe", false)], &auto, true), vec![(5, 3)]);
+        // And it survives a restart.
+        assert_eq!(parse_auto(&format_auto(&auto)), auto);
+        assert_eq!(parse_auto("nonsense\n\t3\tx\na.exe\t9\tA\n"), vec![]);
+        for n in 0..150 {
+            auto_assign(&mut auto, &[], &format!("app{n}.exe"), "", r"C:\a.exe", &[]);
+        }
+        assert_eq!(auto.len(), AUTO_LIMIT);
+    }
+
+    #[test]
+    fn a_game_the_scan_finds_later_moves_from_aux_to_game() {
+        let mut auto = parse_auto("newgame.exe\t3\tN\nalerts.exe\t3\tA\nobs64.exe\t3\tO\n");
+        let known = vec!["newgame".to_string(), "obs64".to_string()];
+        assert!(move_found_games(&mut auto, &known));
+        let channels: Vec<_> = auto.iter().map(|pin| pin.target.index().unwrap()).collect();
+        assert_eq!(channels, vec![0, 3, 3]);
+        assert!(!move_found_games(&mut auto, &known));
+    }
+
+    #[test]
+    fn the_persons_own_choice_beats_the_automatic_one() {
+        let auto = parse_auto("alerts.exe\t3\tAlerts\n");
+        let mut pins = vec![pin("alerts.exe", RouteTarget::Direct)];
+        pins.extend(auto);
+        assert_eq!(channel_for("alerts.exe", &pins, true), None);
+        assert_eq!(capture_plan(&[candidate(5, "alerts.exe", false)], &pins, true), vec![]);
+    }
+
+    #[test]
+    fn an_automatic_launcher_goes_to_game_with_the_game_it_started() {
+        let auto = parse_auto("launcher.exe\t3\tL\ngame.exe\t0\tG\n");
+        let parents = HashMap::from([(10, 1), (11, 10)]);
+        let both = [candidate(10, "launcher.exe", true), candidate(11, "game.exe", true)];
+        let mut chosen = capture_plan(&both, &auto, true);
+        follow_started_games(&mut chosen, &both, &parents, &auto);
+        assert_eq!(chosen, vec![(10, 0), (11, 0)]);
+        // On its own it stays on Aux, and a channel the person chose is kept.
+        let mut chosen = capture_plan(&both[..1], &auto, true);
+        follow_started_games(&mut chosen, &both, &parents, &auto);
+        assert_eq!(chosen, vec![(10, 3)]);
+        let mut chosen = vec![(10, 3), (11, 0)];
+        follow_started_games(&mut chosen, &both, &parents, &[]);
+        assert_eq!(chosen, vec![(10, 3), (11, 0)]);
     }
 
     #[test]

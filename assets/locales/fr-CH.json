@@ -147,6 +147,7 @@
   "stream.on": "Mode streamer : créer un mix séparé pour le streaming",
   "stream.balance": "Appliquer la balance à ce mix aussi",
   "route.unassigned": "Envoyer les nouvelles apps vers Jeu",
+  "route.sort": "Trier les nouvelles apps : jeux vers Jeu, le reste vers Aux",
   "login": "Ouvrir à la connexion",
   "theme": "Thème",
   "language": "Langue",

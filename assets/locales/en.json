@@ -147,6 +147,7 @@
   "stream.on": "Streamer Mode: make a separate mix for streaming",
   "stream.balance": "Apply balance to that mix too",
   "route.unassigned": "Send new apps to Game",
+  "route.sort": "Sort new apps: games to Game, the rest to Aux",
   "login": "Open when I log in",
   "theme": "Theme",
   "language": "Language",

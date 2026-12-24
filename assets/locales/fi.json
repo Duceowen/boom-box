@@ -147,6 +147,7 @@
   "stream.on": "Striimaustila: tee erillinen miksaus striimausta varten",
   "stream.balance": "Käytä tasapainoa myös siinä miksauksessa",
   "route.unassigned": "Lähetä uudet sovellukset Peliin",
+  "route.sort": "Lajittele uudet sovellukset: pelit Peliin, muut Auxiin",
   "login": "Avaa kirjautuessa",
   "theme": "Teema",
   "language": "Kieli",
